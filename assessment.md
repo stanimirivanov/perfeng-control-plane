@@ -4,7 +4,7 @@
 
 Target <code>performance-catalog-pilot</code> · Counts cover disclosed consumer revisions.
 
-Assessment <code>24be25ba4e6ceb921e0be7f1010c4e4f0742871dab5b940babd7a93e361dd1c9</code> · Population <code>5b0017201705d765695c4f492461c6e333cb4467958313385ce90f3eb5767598</code>
+Assessment <code>4e3c8f3c81a493b785e096054fa4ab9918c9a759d64473bfdb26c73b06cf52d6</code> · Population <code>5b0017201705d765695c4f492461c6e333cb4467958313385ce90f3eb5767598</code>
 
 Provider <code>stanimirivanov/perfeng-control-plane</code> · Target <code>performance-catalog-pilot</code>
 
@@ -21,13 +21,15 @@ Provider <code>stanimirivanov/perfeng-control-plane</code> · Target <code>perfo
 - Assertion revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Registration revision: <code>31c7c225450e44fac4eb71ec0c24c3be6aec7f16879a11a80be75e96ea49fddc</code>
 
-### pending · <code>stanimirivanov/argus</code>
+### passed · <code>stanimirivanov/argus</code>
 
 - Owner: <code>argus-pilot</code>
 - Expected: <code>single-page</code>
 - Consumer revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Assertion revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Registration revision: <code>80b739d4a69f21961bd21cdb4375a18a5e6f37c84ba883c7f35f0ae0cdf943a4</code>
+- Observed <code>baseline: approvedBaseline=&#34;approved-baseline&#34;&#44; catalog=&#34;accepted complete snapshot&#34;&#44; pages=1&#44; profile=&#34;checkout-smoke&#34;</code>
+- Observed <code>candidate: approvedBaseline=&#34;approved-baseline&#34;&#44; catalog=&#34;accepted complete snapshot&#34;&#44; pages=1&#44; profile=&#34;checkout-smoke&#34;</code>
 
 ### unverified · <code>stanimirivanov/argus</code>
 
