@@ -151,7 +151,7 @@ func (catalog *performanceCatalog) materialize(projection contract.CatalogProjec
 		if index > 0 {
 			cursor = id + ":" + strconv.Itoa(index)
 		}
-		if index > 0 && index+1 < count {
+		if index+1 < count {
 			next = id + ":" + strconv.Itoa(index+1)
 		}
 		page := map[string]any{"schemaVersion": 1, "kind": "PerformanceCatalogPage", "snapshot": metadata, "page": map[string]any{"index": index, "cursor": cursor, "nextCursor": next}, "items": projection.Items[min(index*catalogPageSize, len(projection.Items)):min((index+1)*catalogPageSize, len(projection.Items))]}
