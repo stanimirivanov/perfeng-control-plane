@@ -1,10 +1,10 @@
 # Consumer impact for PR #380
 
-1 pending
+1 unverified
 
 Target <code>performance-catalog-pilot</code> · Counts cover disclosed consumer revisions.
 
-Assessment <code>c5571b2d5f8f3dd1ac82c001064d6af80e0bdb1b0d70af5b7ff03219cff30a69</code> · Population <code>5b0017201705d765695c4f492461c6e333cb4467958313385ce90f3eb5767598</code>
+Assessment <code>24be25ba4e6ceb921e0be7f1010c4e4f0742871dab5b940babd7a93e361dd1c9</code> · Population <code>5b0017201705d765695c4f492461c6e333cb4467958313385ce90f3eb5767598</code>
 
 Provider <code>stanimirivanov/perfeng-control-plane</code> · Target <code>performance-catalog-pilot</code>
 
@@ -29,12 +29,13 @@ Provider <code>stanimirivanov/perfeng-control-plane</code> · Target <code>perfo
 - Assertion revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Registration revision: <code>80b739d4a69f21961bd21cdb4375a18a5e6f37c84ba883c7f35f0ae0cdf943a4</code>
 
-### pending · <code>stanimirivanov/argus</code>
+### unverified · <code>stanimirivanov/argus</code>
 
 - Owner: <code>argus-pilot</code>
 - Expected: <code>unavailable</code>
 - Consumer revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Assertion revision: <code>57a049a43a713571184e72fea6570b9aee5eca26d1cb24a3d2515328d302b952</code>
 - Registration revision: <code>a5b3ed6db4aa0836641c1b7c6bfbaf2c3dcdb1879e1f946c5c20ca62ad5edfec</code>
+- Missing evidence: <code>registered runner has no configured route</code>
 
 Raw attempts and captures are restricted.
