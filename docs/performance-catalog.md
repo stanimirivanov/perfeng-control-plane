@@ -99,3 +99,15 @@ entry's `catalogOwnerRoute`, and all `catalog:read` grants, then revert the
 additive binary with that compatible configuration. Registry and credential
 changes take effect at process startup. No deployed workload, database state or existing run API changes.
 See proposed [ADR-0010](adr/0010-publish-authorized-performance-catalog.md).
+
+## Release Verification fixture
+
+Build the disposable provider executable with
+`go test -c -trimpath -buildvcs=false -o catalog-pilot ./internal/httpapi`.
+The Argus pilot starts that binary with `-test.run=^TestServeCatalogPilot$`,
+sets `PERFENG_CATALOG_PILOT` to `multi` or `single`, and supplies the public
+`internal/contract/snapshot/examples/performance-catalog/pages.json` on stdin.
+The test serves the production catalog handler on a loopback port with a
+fixture-only identity and clock. The multi-page fixture puts the checkout
+profile on a continuation page. The single-page control uses the same checkout
+resources without filler. The ordinary provider test suite skips the listener.
