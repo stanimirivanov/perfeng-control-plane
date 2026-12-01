@@ -76,3 +76,30 @@ func checkoutAuthorityResult(allowed bool, err error) error {
 	}
 	return nil
 }
+
+// GetNamedCheckoutReadOwner observes current HUMAN enrollment, exact delegation,
+// selected Service run:read and the immutable checkout binding in one statement.
+// The returned owner is scoped to this Run. An absent or invisible Run returns
+// run.ErrNotFound. Long reads must recheck after external I/O before disclosure.
+func (r *Repository) GetNamedCheckoutReadOwner(
+	ctx context.Context, service, actor, caller serviceaccess.Identity, runID string,
+) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var owner string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT b.owner_principal
+		FROM perfeng_control.run_services b
+		JOIN perfeng_control.runs r ON r.run_id=b.run_id AND r.principal=b.owner_principal
+		JOIN perfeng_control.service_grants g USING (service_issuer, service_id)
+		JOIN perfeng_control.identity_enrollments e ON e.issuer=g.actor_issuer AND e.actor_id=g.actor_id
+		JOIN perfeng_control.identity_delegations d ON d.issuer=e.issuer AND d.actor_id=e.actor_id
+		WHERE b.run_id=$1 AND b.owner_principal=$2 AND b.service_issuer=$3 AND b.service_id=$4
+			AND r.execution_target='KUBERNETES' AND r.snapshot->'request'->>'testSuite'=$9
+			AND b.creator_kind='CI' AND b.caller_issuer IS NOT NULL AND b.caller_id IS NOT NULL
+			AND g.actor_issuer=$5 AND g.actor_id=$6 AND g.permission='run:read' AND g.enabled
+			AND e.actor_kind='HUMAN' AND e.enabled AND d.issuer=$7 AND d.caller_id=$8 AND d.enabled`,
+		runID, serviceaccess.NamedCheckoutOwner, service.Issuer, service.ID,
+		actor.Issuer, actor.ID, caller.Issuer, caller.ID, serviceaccess.CheckoutTestSuite).Scan(&owner)
+	return owner, storageError(err)
+}

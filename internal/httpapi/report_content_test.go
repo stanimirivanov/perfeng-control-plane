@@ -180,7 +180,7 @@ func TestServiceReportUsesCurrentAuthority(t *testing.T) {
 			return NamedIdentity{}, ErrNamedCredentialRejected
 		}
 		if !current.CallerAuthorizedForActor {
-			return NamedIdentity{}, ErrReportScopeNotFound
+			return NamedIdentity{}, ErrNamedScopeNotFound
 		}
 		return NamedIdentity{Actor: serviceaccess.Identity{Issuer: current.Actor.Issuer, ID: current.Actor.ID}, ActorKind: current.Actor.Kind, Caller: serviceaccess.Identity{Issuer: current.Actor.Issuer, ID: "client:console"}}, nil
 	}, op)

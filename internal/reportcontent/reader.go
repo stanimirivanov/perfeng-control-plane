@@ -4,6 +4,7 @@ package reportcontent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -90,6 +91,36 @@ func (r *Reader) Read(ctx context.Context, principal, runID, artifactID string) 
 		ref.Format != "analysis-result/v1" || ref.MediaType != "application/json" {
 		return nil, run.ErrNotFound
 	}
+	return r.readBytes(ctx, ref, nil)
+}
+
+// ReadCheckout verifies a direct checkout report under an already-authorized
+// Run. A present unsupported kind or format is a validation failure. The
+// embedded report must also identify this Run's retained test and policy.
+func (r *Reader) ReadCheckout(ctx context.Context, principal string, selected run.Run, artifactID string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	ref, err := r.registrations.GetArtifact(ctx, principal, selected.ID, artifactID)
+	if errors.Is(err, run.ErrNotFound) {
+		return nil, run.ErrNotFound
+	}
+	if err != nil {
+		return nil, run.ErrUnavailable
+	}
+	if ref.ID != artifactID || ref.RunID != selected.ID {
+		return nil, run.ErrNotFound
+	}
+	if ref.Validate() != nil {
+		return nil, run.ErrUnavailable
+	}
+	if ref.Kind != "normalized" || ref.Format != "analysis-result/v1" || ref.MediaType != "application/json" {
+		return nil, run.ErrValidation
+	}
+	return r.readBytes(ctx, ref, &selected.Request)
+}
+
+func (r *Reader) readBytes(ctx context.Context, ref run.Artifact, request *run.Request) ([]byte, error) {
 	if ref.SizeBytes > MaxBytes {
 		return nil, run.ErrValidation
 	}
@@ -98,14 +129,14 @@ func (r *Reader) Read(ctx context.Context, principal, runID, artifactID string) 
 	}
 
 	raw, err := r.objects.Read(ctx, ref)
-	if err != nil || !r.valid(raw, runID) || ctx.Err() != nil {
+	if err != nil || !r.valid(raw, ref.RunID, request) || ctx.Err() != nil {
 		return nil, run.ErrUnavailable
 	}
 
 	return raw, nil
 }
 
-func (r *Reader) valid(raw []byte, runID string) bool {
+func (r *Reader) valid(raw []byte, runID string, request *run.Request) bool {
 	if !jsondocument.ValidSchemaInput(raw, MaxBytes) {
 		return false
 	}
@@ -119,5 +150,13 @@ func (r *Reader) valid(raw []byte, runID string) bool {
 	}
 	candidate, ok := report["candidateArtifact"].(map[string]any)
 
-	return ok && candidate["runId"] == runID
+	if !ok || candidate["runId"] != runID {
+		return false
+	}
+	if request == nil {
+		return true
+	}
+	policy, ok := report["policy"].(map[string]any)
+	return ok && report["testId"] == request.TestSuite && policy["id"] == request.Policy.ID &&
+		policy["version"] == request.Policy.Version && policy["sha256"] == request.Policy.SHA256
 }

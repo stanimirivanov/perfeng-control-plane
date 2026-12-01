@@ -103,24 +103,27 @@ func reportRequest(w http.ResponseWriter, r *http.Request) (string, string, bool
 		return "", "", false
 	}
 	parts := strings.Split(r.URL.Path, "/")
-	if !contract.ValidID(parts[3]) || !reportArtifactID.MatchString(parts[5]) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
+	if !contract.ValidID(parts[3]) || !reportArtifactID.MatchString(parts[5]) || !validEvidenceReadRequest(r) {
 		fail(w, 400, "BAD_REQUEST")
 		return "", "", false
 	}
+	return parts[3], parts[5], true
+}
+
+func validEvidenceReadRequest(r *http.Request) bool {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength > 0 || len(r.TransferEncoding) != 0 {
+		return false
+	}
 	for _, header := range []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
 		if len(r.Header.Values(header)) != 0 {
-			fail(w, 400, "BAD_REQUEST")
-			return "", "", false
+			return false
 		}
 	}
-	if r.Body != nil && r.Body != http.NoBody {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
-		if len(body) != 0 || err != nil {
-			fail(w, 400, "BAD_REQUEST")
-			return "", "", false
-		}
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
 	}
-	return parts[3], parts[5], true
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+	return len(body) == 0 && err == nil
 }
 
 func writeReportContent(w http.ResponseWriter, r *http.Request, read ReportContentRead, principal, runID, artifactID string) {
@@ -133,6 +136,10 @@ func writeReportContent(w http.ResponseWriter, r *http.Request, read ReportConte
 		failRepository(w, err)
 		return
 	}
+	writeAnalysisReportBytes(w, body, runID, artifactID)
+}
+
+func writeAnalysisReportBytes(w http.ResponseWriter, body []byte, runID, artifactID string) {
 	digest := sha256.Sum256(body)
 	headers := w.Header()
 	headers.Set("Content-Type", "application/octet-stream")

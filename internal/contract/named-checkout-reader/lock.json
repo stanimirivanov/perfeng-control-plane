@@ -1,0 +1,25 @@
+{
+  "repository": "https://github.com/stanimirivanov/perfeng-contracts",
+  "commit": "22d2638d4983abafe845d63a228e523bd30d2e00",
+  "bundleVersion": "0.30.0",
+  "runManagementApiVersion": "0.7.0",
+  "operationId": "getRunArtifactContent",
+  "files": {
+    "operation.json": {
+      "source": "api/run-management/v1/source/paths/v1_runs_{runId}_artifacts_{artifactId}_content.json",
+      "sha256": "9d60149a0ff1aff729037e5f3a59888c14209a6ed0bc4764be3c681166b0b0f7"
+    },
+    "response.json": {
+      "source": "api/run-management/v1/source/components/responses/ArtifactContent.json",
+      "sha256": "f39a18fcde2b27fc47d19cfe79640c4eb477183d51bccc242975653ff6dd9bf9"
+    },
+    "report-content/schemas/analysis/v1/analysis-result.schema.json": {
+      "source": "schemas/analysis/v1/analysis-result.schema.json",
+      "sha256": "04d281d709497c511d69fb145a8fe1d3a9f10e0ef914d50c9ee5da596548eb93"
+    },
+    "report-content/examples/analysis/slo-pass-regression-fail.json": {
+      "source": "examples/analysis/slo-pass-regression-fail.json",
+      "sha256": "ddea48923c2eba4c9cf1ba90c067702946094c8cc99a04ebccf5640a49993029"
+    }
+  }
+}

@@ -256,6 +256,10 @@ func (h *Handler) listArtifacts(
 
 		return
 	}
+	writeArtifacts(w, artifacts)
+}
+
+func writeArtifacts(w http.ResponseWriter, artifacts []run.Artifact) {
 	if artifacts == nil {
 		artifacts = make([]run.Artifact, 0)
 	}
