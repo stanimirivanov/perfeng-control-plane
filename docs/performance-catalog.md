@@ -111,3 +111,11 @@ The test serves the production catalog handler on a loopback port with a
 fixture-only identity and clock. The multi-page fixture puts the checkout
 profile on a continuation page. The single-page control uses the same checkout
 resources without filler. The ordinary provider test suite skips the listener.
+
+For the first M3 staging capture, use `PERFENG_CATALOG_PILOT=staging-single`
+with the same synthetic seed and a dedicated fixture credential supplied in
+`PERFENG_CATALOG_STAGING_TOKEN`. This mode uses the real clock and the same
+loopback HTTP handler, so Argus can record the times it actually validated the
+catalog. An optional synthetic value in `PERFENG_CATALOG_STAGING_MARKER` adds a
+response header and cookie for checking recorder redaction. The fixture
+executable reads its seed on standard input and prints its loopback endpoint.

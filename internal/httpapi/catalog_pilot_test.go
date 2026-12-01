@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -24,8 +25,15 @@ func TestServeCatalogPilot(t *testing.T) {
 	if mode == "" {
 		t.Skip("disposable Release Verification provider")
 	}
-	if mode != "multi" && mode != "single" {
-		t.Fatal("expected multi or single fixture mode")
+	if mode != "multi" && mode != "single" && mode != "staging-single" {
+		t.Fatal("expected multi, single or staging-single fixture mode")
+	}
+	token := "local-catalog-pilot"
+	if mode == "staging-single" {
+		token = os.Getenv("PERFENG_CATALOG_STAGING_TOKEN")
+		if strings.TrimSpace(token) == "" {
+			t.Fatal("staging catalog requires a dedicated fixture credential")
+		}
 	}
 	var seed []struct {
 		Items []map[string]any `json:"items"`
@@ -35,8 +43,11 @@ func TestServeCatalogPilot(t *testing.T) {
 	}
 	h, now := catalogHandler(t)
 	*now = time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
-	h.authenticate = func(_ context.Context, token string) (Identity, error) {
-		if token != "local-catalog-pilot" {
+	if mode == "staging-single" {
+		h.catalog.now = time.Now
+	}
+	h.authenticate = func(_ context.Context, supplied string) (Identity, error) {
+		if supplied != token {
 			return Identity{}, errors.New("unknown fixture credential")
 		}
 		return Identity{Principal: "argus-service", ReadCatalog: true}, nil
@@ -55,7 +66,15 @@ func TestServeCatalogPilot(t *testing.T) {
 	h.catalog.source = catalogSourceFunc(func(_ context.Context, _ string, _ func(context.Context, string, string) (baseline.Record, error)) (contract.CatalogProjection, error) {
 		return contract.CatalogProjection{Issuer: issuer, PrincipalIssuer: "https://auth.example/tenant", ProducerVersion: "1.0.0", Items: items}, nil
 	})
-	server := httptest.NewServer(h)
+	var handler http.Handler = h
+	if marker := os.Getenv("PERFENG_CATALOG_STAGING_MARKER"); mode == "staging-single" && marker != "" {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Staging-Catalog-Marker", marker)
+			http.SetCookie(w, &http.Cookie{Name: "synthetic-staging-marker", Value: marker})
+			h.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewServer(handler)
 	defer server.Close()
 	fmt.Println(server.URL + "/v1/performance-catalog")
 	// The parent owns the process lifetime. The upper bound avoids leaked
