@@ -114,6 +114,41 @@ func TestNamedCheckoutRuntimeSelectsOneAuthorityAndPreservesWire(t *testing.T) {
 		Environment: request.Environment, Policy: request.Policy,
 	}
 	config.NamedCheckoutConfigFile = filepath.Join(t.TempDir(), "checkout.json")
+	mountJSON, err := json.Marshal(mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []struct {
+		name        string
+		field       string
+		replacement string
+	}{
+		{"subject alias", `"subject":`, `"Subject":"different-pipeline","subject":`},
+		{"service alias", `"serviceId":`, `"serviceID":"different-service","serviceId":`},
+		{"catalogue digest alias", `"sha256":`, `"SHA256":`},
+		{"environment digest alias", `"environment":{`, `"environment":{"SHA256":"unused",`},
+		{"policy digest alias", `"policy":{`, `"policy":{"SHA256":"unused",`},
+	} {
+		t.Run(invalid.name, func(t *testing.T) {
+			changed := bytes.Replace(mountJSON, []byte(invalid.field), []byte(invalid.replacement), 1)
+			if bytes.Equal(changed, mountJSON) {
+				t.Fatal("fixture field not replaced")
+			}
+			if err := os.WriteFile(config.NamedCheckoutConfigFile, changed, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resources, err := newStartupResources(t.Context(), config, builders)
+			if resources != nil {
+				if err := resources.Close(); err != nil {
+					t.Error(err)
+				}
+				t.Fatal("ambiguous mount started")
+			}
+			if !errors.Is(err, ErrInvalidConfiguration) {
+				t.Fatalf("ambiguous mount startup = %v", err)
+			}
+		})
+	}
 	writeMixedJSON(t, config.NamedCheckoutConfigFile, mount)
 	named := start(config)
 	post(named, path, "legacy-checkout-fixture", body, nil, 401)

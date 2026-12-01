@@ -51,7 +51,7 @@ func loadNamedCheckoutMount(path string, registry *registry.ReportPolicyRegistry
 		return nil, err
 	}
 	var document namedCheckoutFile
-	if !jsondocument.Valid(data, maximumNamedCheckoutFileBytes) || !jsondocument.Decode(data, &document) ||
+	if !decodeNamedCheckoutFile(data, &document) ||
 		document.SchemaVersion != 1 || !validCanonicalAbsolutePath(document.CAFile) {
 		return nil, configurationError(namedCheckoutConfigVariable)
 	}
@@ -85,6 +85,25 @@ func loadNamedCheckoutMount(path string, registry *registry.ReportPolicyRegistry
 		},
 		authority: authority, profile: profile,
 	}, nil
+}
+
+func decodeNamedCheckoutFile(data []byte, document *namedCheckoutFile) bool {
+	if !jsondocument.Valid(data, maximumNamedCheckoutFileBytes) {
+		return false
+	}
+	fields, exact := jsondocument.ExactObject(data,
+		"schemaVersion", "issuer", "audience", "jwksEndpoint", "caFile", "subject", "clientId",
+		"serviceIssuer", "serviceId", "reviewReference", "profile", "catalogue", "environment", "policy",
+	)
+	if !exact {
+		return false
+	}
+	for _, field := range []string{"catalogue", "environment", "policy"} {
+		if _, exact := jsondocument.ExactObject(fields[field], "id", "version", "sha256"); !exact {
+			return false
+		}
+	}
+	return jsondocument.Decode(data, document)
 }
 
 func readNamedCheckoutFile(path string) ([]byte, error) {
@@ -139,9 +158,7 @@ func (checkout *namedCheckoutRuntime) accept(
 	if err != nil || found {
 		return accepted, err
 	}
-	profile := request
-	profile.Candidate = run.Candidate{}
-	if profile != checkout.profile {
+	if !registry.MatchesNamedCheckoutProfile(checkout.profile, request) {
 		return run.Accepted{}, run.ErrForbidden
 	}
 	target, err := checkout.registry.ApproveRun(ctx, serviceaccess.NamedCheckoutOwner, request)

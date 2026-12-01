@@ -65,12 +65,63 @@ GRANT EXECUTE ON FUNCTION
 
 These grants let the application observe identity policy, fence and retain the
 approved binding through the scoped routines, and check its retained association.
-The ordinary Run and idempotency table privileges still apply. The schema
-owner provisions the exact enabled CI enrollment and caller delegation using
-[identity policy administration](identity-admission.md). The Service operator
-provisions `run:create` through the [scoped grant path](service-access.md).
-The capability uses current policy on every admission and replay. No actor, grant
-or role is inferred from possession of a credential or a Run ID.
+The ordinary Run and idempotency table privileges still apply.
+
+As the schema owner, use an authenticated PostgreSQL session over verified TLS
+for [identity policy provisioning](adr/0047-retain-current-identity-policy.md).
+In `psql`, replace the example values with the reviewed mount's exact issuer,
+subject and client ID. Prefix the caller ID with `client:`. Use the same stable
+review reference in the mount and both policy rows.
+
+```sql
+\set ON_ERROR_STOP on
+\set issuer 'https://identity.example/realm'
+\set subject 'checkout-pipeline'
+\set caller 'client:checkout-ci'
+\set review_ref 'review/385'
+BEGIN;
+SET LOCAL statement_timeout = '15s';
+SET LOCAL lock_timeout = '5s';
+INSERT INTO perfeng_control.identity_enrollments
+    (issuer, actor_id, actor_kind, enabled, review_ref)
+    VALUES (:'issuer', :'subject', 'CI', true, :'review_ref');
+INSERT INTO perfeng_control.identity_delegations
+    (issuer, actor_id, caller_id, enabled, review_ref)
+    VALUES (:'issuer', :'subject', :'caller', true, :'review_ref');
+COMMIT;
+```
+
+Inspect policy and audit in a verified schema-owner session before enabling
+the mount. Roll back an open transaction after a failed insert. If either key
+already exists or the commit outcome is uncertain, use these reads before
+considering another write.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '15s';
+SET LOCAL lock_timeout = '5s';
+SELECT e.issuer, e.actor_id, e.actor_kind, e.enabled, e.review_ref,
+       d.caller_id, d.enabled AS delegation_enabled, d.review_ref AS delegation_review_ref
+FROM perfeng_control.identity_enrollments e
+LEFT JOIN perfeng_control.identity_delegations d
+    ON d.issuer = e.issuer AND d.actor_id = e.actor_id AND d.caller_id = :'caller'
+WHERE e.issuer = :'issuer' AND e.actor_id = :'subject';
+SELECT sequence, at, administrator, actor_kind, caller_id, enabled, review_ref
+FROM perfeng_control.identity_policy_audit
+WHERE issuer = :'issuer' AND actor_id = :'subject'
+    AND (caller_id IS NULL OR caller_id = :'caller')
+ORDER BY sequence DESC
+LIMIT 20;
+COMMIT;
+```
+
+Confirm an enabled `CI` enrollment and enabled exact caller delegation with the
+reviewed reference, and their audit records under the expected administrator.
+An existing key aborts the insert transaction. A disabled row requires an
+explicitly reviewed re-enrollment or delegation decision before it is enabled.
+The Service operator provisions `run:create` for the same issuer and subject
+on the reviewed Service through the [scoped grant path](service-access.md).
+Admission and replay both require current identity policy and a current grant.
 
 After starting the reviewed configuration, send the ordinary CreateRun request
 and one idempotency key with the dedicated CI bearer. A successful response is
@@ -98,10 +149,13 @@ separate [release qualification](named-checkout-release-qualification.md)
 tracks the remaining provider reads and the subsequent disposable rehearsal.
 
 Migration 0030 adds nullable caller columns and validated constraints on the
-existing binding and audit tables and replaces the binding audit function.
-Use the normal bounded migration window. Validation can scan both tables under
-the schema change locks. It avoids data rewrites or backfills. Older inserts
-leave caller columns null, and already retained identities remain intact.
+existing binding and audit tables and replaces the binding audit function. It
+takes `ACCESS EXCLUSIVE` locks on `perfeng_control.run_services` and
+`perfeng_control.service_access_audit` and holds each through constraint
+validation and transaction commit. Validation can scan both tables while reads
+and writes wait. Use the normal bounded migration window. The migration
+requires no data rewrite or backfill. Older inserts leave caller columns null,
+and already retained identities remain intact.
 
 ## Verification
 

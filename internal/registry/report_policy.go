@@ -365,6 +365,13 @@ func (registry *ReportPolicyRegistry) HasNamedCheckoutProfile(selection run.Requ
 	return exists && entry.executionTarget == run.ExecutionTargetKubernetes && entry.benchmark == nil
 }
 
+// MatchesNamedCheckoutProfile compares a request to the reviewed selection by
+// registry lookup key. ApproveRun separately checks the candidate image.
+func MatchesNamedCheckoutProfile(selection, request run.Request) bool {
+	const owner = serviceaccess.NamedCheckoutOwner
+	return reportPolicyKeyFor(owner, selection) == reportPolicyKeyFor(owner, request)
+}
+
 // ApproveRun authorizes one exact request context and candidate image.
 func (registry *ReportPolicyRegistry) ApproveRun(
 	ctx context.Context,
@@ -423,13 +430,16 @@ func (registry *ReportPolicyRegistry) lookup(
 	principal string,
 	request run.Request,
 ) (reportPolicyValue, bool) {
-	entry, exists := registry.entries[reportPolicyKey{
+	entry, exists := registry.entries[reportPolicyKeyFor(principal, request)]
+	return entry, exists
+}
+
+func reportPolicyKeyFor(principal string, request run.Request) reportPolicyKey {
+	return reportPolicyKey{
 		principal: principal, testID: request.TestSuite,
 		catalogue: request.Catalogue, profile: request.Profile,
 		environment: request.Environment, policy: request.Policy,
-	}]
-
-	return entry, exists
+	}
 }
 
 func validReference(reference run.Reference) bool {

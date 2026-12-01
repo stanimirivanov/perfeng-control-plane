@@ -11,16 +11,86 @@ import (
 	"github.com/stanimirivanov/perfeng-control-plane/internal/serviceaccess"
 )
 
-func TestNamedCheckoutAtomicAdmissionAndReplay(t *testing.T) {
-	dsn := testDatabase(t)
-	owner := openTest(t, dsn)
+func TestNamedCheckoutMigrationPreservesLegacyEvidence(t *testing.T) {
+	owner := openTest(t, testDatabase(t))
 	migrateBeforeVerification(t, owner, "0030_")
-	legacy := accepted(t, owner, "legacy-checkout", "legacy-checkout-key")
+	insertLegacyBinding := func(service string) string {
+		t.Helper()
+		legacy := accepted(t, owner, "legacy-checkout", "create-"+service)
+		if _, err := owner.db.ExecContext(testContext, `
+			INSERT INTO perfeng_control.run_services
+				(run_id, owner_principal, service_issuer, service_id, creator_issuer, creator_id, creator_kind, review_ref)
+			VALUES ($1, 'legacy-checkout', 'urn:services', $2, 'urn:legacy', 'operator', 'HUMAN', 'review/import')
+		`, legacy.Run.ID, service); err != nil {
+			t.Fatal(err)
+		}
+		return legacy.Run.ID
+	}
+	const legacyService = "legacy-service"
+	legacyRun := insertLegacyBinding(legacyService)
+	if _, err := owner.db.ExecContext(testContext, `
+		INSERT INTO perfeng_control.service_grants
+			(service_issuer, service_id, actor_issuer, actor_id, permission, enabled, review_ref)
+		VALUES ('urn:services', 'legacy-service', 'urn:legacy', 'operator', 'run:read', true, 'review/grant');
+		UPDATE perfeng_control.service_grants SET enabled = false, review_ref = 'review/revoke'
+		WHERE service_issuer = 'urn:services' AND service_id = 'legacy-service' AND actor_issuer = 'urn:legacy'
+			AND actor_id = 'operator' AND permission = 'run:read';
+	`); err != nil {
+		t.Fatal(err)
+	}
+	legacyEvidence := func() (binding, audit string) {
+		t.Helper()
+		if err := owner.db.QueryRowContext(testContext, `
+			SELECT to_jsonb(b) - 'caller_issuer' - 'caller_id'
+			FROM perfeng_control.run_services b WHERE run_id = $1
+		`, legacyRun).Scan(&binding); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := owner.db.QueryRowContext(testContext, `
+			SELECT jsonb_agg(to_jsonb(a) - 'caller_issuer' - 'caller_id' ORDER BY sequence), count(*)
+			FROM perfeng_control.service_access_audit a WHERE service_id = $1
+		`, legacyService).Scan(&audit, &count); err != nil || count != 3 {
+			t.Fatalf("legacy BIND_RUN, GRANT and REVOKE audit count = %d, %v", count, err)
+		}
+		return binding, audit
+	}
+	bindingBefore, auditBefore := legacyEvidence()
+
 	if err := owner.Migrate(testContext); err != nil {
 		t.Fatal(err)
 	}
-	if current, err := owner.Get(testContext, "legacy-checkout", legacy.Run.ID); err != nil || current.ID != legacy.Run.ID {
+	if current, err := owner.Get(testContext, "legacy-checkout", legacyRun); err != nil || current.ID != legacyRun {
 		t.Fatalf("legacy data after upgrade = %v, %v", current, err)
+	}
+	newRun := insertLegacyBinding("post-upgrade-service")
+	if binding, audit := legacyEvidence(); binding != bindingBefore || audit != auditBefore {
+		t.Fatal("upgrade changed existing binding or audit fields")
+	}
+
+	var bindingCount, auditCount, newAuditCount int
+	if err := owner.db.QueryRowContext(testContext, `
+		SELECT
+			(SELECT count(*) FROM perfeng_control.run_services
+				WHERE run_id IN ($1, $2) AND caller_issuer IS NULL AND caller_id IS NULL),
+			(SELECT count(*) FROM perfeng_control.service_access_audit
+				WHERE service_id = $3 AND caller_issuer IS NULL AND caller_id IS NULL),
+			(SELECT count(*) FROM perfeng_control.service_access_audit
+				WHERE operation = 'BIND_RUN' AND run_id = $2 AND service_id = 'post-upgrade-service'
+					AND actor_issuer = 'urn:legacy' AND actor_id = 'operator' AND review_ref = 'review/import'
+					AND caller_issuer IS NULL AND caller_id IS NULL)
+	`, legacyRun, newRun, legacyService).Scan(&bindingCount, &auditCount, &newAuditCount); err != nil ||
+		bindingCount != 2 || auditCount != 3 || newAuditCount != 1 {
+		t.Fatalf("legacy bindings, pre-upgrade audit and post-upgrade audit = %d, %d, %d, %v",
+			bindingCount, auditCount, newAuditCount, err)
+	}
+}
+
+func TestNamedCheckoutAtomicAdmissionAndReplay(t *testing.T) {
+	dsn := testDatabase(t)
+	owner := openTest(t, dsn)
+	if err := owner.Migrate(testContext); err != nil {
+		t.Fatal(err)
 	}
 
 	runtime := serviceLogin(t, owner, dsn, "checkout")
@@ -36,7 +106,8 @@ func TestNamedCheckoutAtomicAdmissionAndReplay(t *testing.T) {
 	}
 	role := pgx.Identifier{login}.Sanitize()
 	exec(`GRANT SELECT, INSERT, UPDATE ON perfeng_control.runs, perfeng_control.create_bindings TO ` + role)
-	exec(`GRANT SELECT ON perfeng_control.run_services TO ` + role)
+	exec(`GRANT SELECT ON perfeng_control.identity_enrollments,
+		perfeng_control.identity_delegations, perfeng_control.run_services TO ` + role)
 	exec(`GRANT EXECUTE ON FUNCTION perfeng_control.lock_named_checkout_authority(text,text,text,text,text),
 		perfeng_control.bind_named_checkout(text,text,text,text,text,text,text,text) TO ` + role)
 
@@ -59,6 +130,10 @@ func TestNamedCheckoutAtomicAdmissionAndReplay(t *testing.T) {
 	exec(`INSERT INTO perfeng_control.identity_enrollments VALUES ('https://identity.example/realm','pipeline','CI',true,'review/385');
 		INSERT INTO perfeng_control.identity_delegations VALUES ('https://identity.example/realm','pipeline','client:ci',true,'review/385');
 		INSERT INTO perfeng_control.service_grants VALUES ('urn:services','checkout','https://identity.example/realm','pipeline','run:read',true,'review/385')`)
+	if enrolled, delegated, err := runtime.IdentityAdmission(testContext, authority.Actor, authority.Caller, "CI"); err != nil ||
+		!enrolled || !delegated {
+		t.Fatalf("runtime identity policy read = %v, %v, %v", enrolled, delegated, err)
+	}
 	accept(authority, key, run.ErrForbidden)
 	exec(`INSERT INTO perfeng_control.service_grants VALUES ('urn:services','checkout','https://identity.example/realm','pipeline','run:create',true,'review/385')`)
 
@@ -68,7 +143,7 @@ func TestNamedCheckoutAtomicAdmissionAndReplay(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION perfeng_control.reject_checkout_audit()`)
 	accept(authority, key, run.ErrUnavailable)
 	var count int
-	if err := owner.db.QueryRow(`SELECT count(*) FROM perfeng_control.runs`).Scan(&count); err != nil || count != 1 {
+	if err := owner.db.QueryRow(`SELECT count(*) FROM perfeng_control.runs`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("failed audit left a new Run: %d, %v", count, err)
 	}
 	if _, found, err := runtime.ReplayNamedCheckout(testContext, authority, key, request); err != nil || found {
