@@ -3,8 +3,12 @@ name: Build and optionally publish control-plane image
 on:
   workflow_dispatch:
     inputs:
+      source_sha:
+        description: Full lowercase commit SHA reachable from the main dispatch revision
+        type: string
+        required: true
       publish:
-        description: Publish the validated main-branch image to GHCR
+        description: Publish the validated source image to GHCR
         type: boolean
         default: false
         required: true
@@ -23,7 +27,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify and check out the requested source commit
+        shell: bash
+        env:
+          REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_sha must be a full lowercase commit SHA"
+            exit 1
+          fi
+          if [[ "$(git cat-file -t "$REQUESTED_SOURCE_SHA" 2>/dev/null)" != commit ]]; then
+            echo "::error::source_sha must identify an existing commit"
+            exit 1
+          fi
+          # Anchor the check to the main revision captured at dispatch.
+          if ! git merge-base --is-ancestor "$REQUESTED_SOURCE_SHA" "$GITHUB_SHA"; then
+            echo "::error::source_sha must be reachable from the main dispatch revision"
+            exit 1
+          fi
+
+          git checkout --detach "$REQUESTED_SOURCE_SHA"
+          source_sha="$(git rev-parse HEAD)"
+          if [[ "$source_sha" != "$REQUESTED_SOURCE_SHA" ]]; then
+            echo "::error::Checked-out HEAD does not match source_sha"
+            exit 1
+          fi
+          printf 'CONTROL_PLANE_SOURCE_SHA=%s\n' "$source_sha" >> "$GITHUB_ENV"
+          {
+            printf 'Source revision: %s\n\n' "$source_sha"
+            printf 'Publisher workflow revision: %s\n\n' "$GITHUB_WORKFLOW_SHA"
+            printf 'Workflow run: %s, attempt %s\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'Platform: linux/amd64\n\n'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -38,12 +77,13 @@ jobs:
         run: |
           set -euo pipefail
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
-          image="$repository:sha-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="$repository:sha-${CONTROL_PLANE_SOURCE_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "CONTROL_PLANE_REPOSITORY=$repository" >> "$GITHUB_ENV"
           echo "CONTROL_PLANE_IMAGE=$image" >> "$GITHUB_ENV"
-          docker build --platform linux/amd64 --build-arg VCS_REF="$GITHUB_SHA" -t "$image" .
-          go run ./cmd/verify-image verify "$image" "$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg VCS_REF="$CONTROL_PLANE_SOURCE_SHA" -t "$image" .
+          go run ./cmd/verify-image verify "$image" "$CONTROL_PLANE_SOURCE_SHA"
       - name: Authenticate only for an explicitly requested publication
+        id: ghcr-login
         if: inputs.publish
         shell: bash
         env:
@@ -57,11 +97,14 @@ jobs:
           docker push "$CONTROL_PLANE_IMAGE"
           reference="$(go run ./cmd/verify-image reference "$CONTROL_PLANE_IMAGE" "$CONTROL_PLANE_REPOSITORY")"
           docker pull "$reference"
-          go run ./cmd/verify-image verify "$reference" "$GITHUB_SHA"
-          printf 'Verified control-plane image: %s\n\nSource revision: %s\n\nPlatform: linux/amd64\n' "$reference" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          go run ./cmd/verify-image verify "$reference" "$CONTROL_PLANE_SOURCE_SHA"
+          {
+            printf 'Verified control-plane image: %s\n\n' "$reference"
+            printf 'Verified OCI revision label: %s\n' "$CONTROL_PLANE_SOURCE_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build-only summary
         if: ${{ !inputs.publish }}
         run: echo "Build and tests passed. No image was published; no registry digest was allocated." >> "$GITHUB_STEP_SUMMARY"
       - name: Log out
-        if: ${{ always() && inputs.publish }}
+        if: ${{ always() && (steps.ghcr-login.outcome == 'success' || steps.ghcr-login.outcome == 'failure') }}
         run: docker logout ghcr.io
