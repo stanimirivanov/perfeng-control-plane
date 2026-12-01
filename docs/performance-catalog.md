@@ -119,3 +119,12 @@ loopback HTTP handler, so Argus can record the times it actually validated the
 catalog. An optional synthetic value in `PERFENG_CATALOG_STAGING_MARKER` adds a
 response header and cookie for checking recorder redaction. The fixture
 executable reads its seed on standard input and prints its loopback endpoint.
+
+For the paired M3 pagination capture, use `PERFENG_CATALOG_PILOT=staging-multi`.
+The fixture prepends 200 ordered synthetic environments to the eight contract
+example items, placing the checkout profile and its approved baseline on page
+three. Build the baseline normally and build the candidate with the test-only
+Go tag `rv_catalog_truncated`. The candidate removes page two's continuation
+after the real handler serves it, while preserving the original snapshot
+metadata and resources. Both binaries still serve the same `staging-single`
+control.
