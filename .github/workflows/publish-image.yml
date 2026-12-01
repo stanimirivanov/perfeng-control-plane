@@ -98,7 +98,10 @@ jobs:
           reference="$(go run ./cmd/verify-image reference "$CONTROL_PLANE_IMAGE" "$CONTROL_PLANE_REPOSITORY")"
           docker pull "$reference"
           go run ./cmd/verify-image verify "$reference" "$CONTROL_PLANE_SOURCE_SHA"
-          printf 'Verified control-plane image: `%s`\n' "$reference" >> "$GITHUB_STEP_SUMMARY"
+          {
+            printf 'Verified control-plane image: `%s`\n\n' "$reference"
+            printf 'Verified OCI revision label: `%s`\n' "$CONTROL_PLANE_SOURCE_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build-only summary
         if: ${{ !inputs.publish }}
         run: echo "Build and tests passed. No image was published; no registry digest was allocated." >> "$GITHUB_STEP_SUMMARY"
