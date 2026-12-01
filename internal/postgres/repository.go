@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stanimirivanov/perfeng-control-plane/internal/run"
+	"github.com/stanimirivanov/perfeng-control-plane/internal/serviceaccess"
 )
 
 func decodeRun(b []byte) (run.Run, error) {
@@ -46,47 +47,100 @@ func (r *Repository) Accept(
 	request run.Request,
 	target run.ExecutionTarget,
 ) (run.Accepted, error) {
+	if principal == serviceaccess.NamedCheckoutOwner {
+		return run.Accepted{}, run.ErrForbidden
+	}
+	accepted, _, err := r.accept(ctx, principal, key, request, target, nil)
+	return accepted, err
+}
+
+func (r *Repository) accept(
+	ctx context.Context,
+	principal, key string,
+	request run.Request,
+	target run.ExecutionTarget,
+	named *namedCheckoutAdmission,
+) (run.Accepted, bool, error) {
 	if principal == "" || !run.ValidKey(key) || request.Validate() != nil || !target.Valid() {
-		return run.Accepted{}, run.ErrValidation
+		return run.Accepted{}, false, run.ErrValidation
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	tx, err := r.begin(ctx)
 	if err != nil {
-		return run.Accepted{}, err
+		return run.Accepted{}, false, err
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", scopeLock(principal, key)); err != nil {
-		return run.Accepted{}, storageError(err)
+		return run.Accepted{}, false, storageError(err)
+	}
+	if named != nil {
+		if err := lockNamedCheckoutAuthority(ctx, tx, named.authority); err != nil {
+			return run.Accepted{}, false, err
+		}
 	}
 	// Read the DB clock AFTER acquiring the lock, not transaction-start time.
 	now, err := dbNow(ctx, tx)
 	if err != nil {
-		return run.Accepted{}, err
+		return run.Accepted{}, false, err
 	}
 	var original []byte
+	var previousID string
 	var expiry time.Time
 	var previousTarget run.ExecutionTarget
 	err = tx.QueryRowContext(ctx, `
-		SELECT b.original_snapshot,b.expires_at,r.execution_target
+		SELECT b.run_id,b.original_snapshot,b.expires_at,r.execution_target
 		FROM perfeng_control.create_bindings AS b
 		JOIN perfeng_control.runs AS r
 			ON r.principal=b.principal AND r.run_id=b.run_id
-		WHERE b.principal=$1 AND b.idempotency_key=$2`, principal, key).Scan(&original, &expiry, &previousTarget)
+		WHERE b.principal=$1 AND b.idempotency_key=$2`, principal, key).Scan(&previousID, &original, &expiry, &previousTarget)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return run.Accepted{}, storageError(err)
+		return run.Accepted{}, false, storageError(err)
+	}
+	if err == nil && named != nil {
+		if err := checkNamedCheckoutBinding(ctx, tx, previousID, named.authority); err != nil {
+			return run.Accepted{}, false, err
+		}
 	}
 	if err == nil && now.Before(expiry) {
 		previous, err := decodeRun(original)
 		if err != nil {
-			return run.Accepted{}, err
+			return run.Accepted{}, false, err
 		}
 		if previous.Request != request || previousTarget != target {
-			return run.Accepted{}, run.ErrConflict
+			return run.Accepted{}, false, run.ErrConflict
 		}
 		// No mutation. Rollback releases the lock without touching the binding.
-		return run.Accepted{Run: previous, ExpiresAt: expiry.UTC()}, nil
+		return run.Accepted{Run: previous, ExpiresAt: expiry.UTC()}, true, nil
 	}
+	if named != nil && named.replayOnly {
+		return run.Accepted{}, false, nil
+	}
+
+	accepted, err := r.insertRunAcceptance(ctx, tx, principal, key, request, target, now)
+	if err != nil {
+		return run.Accepted{}, false, err
+	}
+	if named != nil {
+		if err := bindNamedCheckout(ctx, tx, accepted.Run.ID, key, named.authority); err != nil {
+			return run.Accepted{}, false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return run.Accepted{}, false, storageError(err)
+	}
+
+	return accepted, true, nil
+}
+
+func (r *Repository) insertRunAcceptance(
+	ctx context.Context,
+	tx *sql.Tx,
+	principal, key string,
+	request run.Request,
+	target run.ExecutionTarget,
+	now time.Time,
+) (run.Accepted, error) {
 	var suffix [4]byte
 	_, _ = rand.Read(suffix[:])
 	id := "perf-" + now.Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
@@ -99,20 +153,17 @@ func (r *Repository) Accept(
 	if r.reportCapture {
 		query = "INSERT INTO perfeng_control.runs(run_id,principal,execution_target,snapshot,report_capture_enrolled) VALUES ($1,$2,$3,$4,true)"
 	}
-	if _, err = tx.ExecContext(ctx, query, id, principal, target, snapshot); err != nil {
+	if _, err := tx.ExecContext(ctx, query, id, principal, target, snapshot); err != nil {
 		// An extremely rare ID collision rolls back with no key reservation.
 		return run.Accepted{}, storageError(err)
 	}
-	expiry = now.Add(24 * time.Hour)
-	if _, err = tx.ExecContext(ctx, `
+	expiry := now.Add(24 * time.Hour)
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO perfeng_control.create_bindings(principal,idempotency_key,run_id,original_snapshot,expires_at)
 		VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (principal,idempotency_key) DO UPDATE SET
 		run_id=EXCLUDED.run_id, original_snapshot=EXCLUDED.original_snapshot, expires_at=EXCLUDED.expires_at`,
 		principal, key, id, snapshot, expiry); err != nil {
-		return run.Accepted{}, storageError(err)
-	}
-	if err = tx.Commit(); err != nil {
 		return run.Accepted{}, storageError(err)
 	}
 

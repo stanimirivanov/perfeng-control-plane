@@ -61,6 +61,10 @@ func NewApplicationRuntime(
 	if err != nil {
 		return nil, ErrInvalidConfiguration
 	}
+	handler, err = composeNamedCheckout(handler, resources.namedCheckout, config.HTTPServer.WriteTimeout)
+	if err != nil {
+		return nil, ErrInvalidConfiguration
+	}
 	handler, err = composeReportContent(handler, resources, config.HTTPServer.WriteTimeout)
 	if err != nil {
 		return nil, ErrInvalidConfiguration
@@ -136,6 +140,7 @@ func NewApplicationRuntime(
 
 func validRuntimeResources(config ApplicationConfig, resources *StartupResources) bool {
 	return resources != nil && resources.Authentication != nil &&
+		(config.NamedCheckoutConfigFile != "") == (resources.namedCheckout != nil) &&
 		resources.Database != nil && resources.Registry != nil &&
 		resources.ArtifactStorage != nil &&
 		resources.NativeUploadSigner != nil &&

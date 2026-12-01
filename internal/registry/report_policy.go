@@ -18,6 +18,7 @@ import (
 	"github.com/stanimirivanov/perfeng-control-plane/internal/rawresult"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/reconcile"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/run"
+	"github.com/stanimirivanov/perfeng-control-plane/internal/serviceaccess"
 )
 
 // ReportPolicyEntry binds approved runtime resources to one execution context.
@@ -354,6 +355,23 @@ func (registry *ReportPolicyRegistry) ApproveRawManifest(
 	return nil
 }
 
+// HasNamedCheckoutProfile recognizes the exact reviewed registry selection for
+// the dedicated owner, before any candidate is submitted.
+func (registry *ReportPolicyRegistry) HasNamedCheckoutProfile(selection run.Request) bool {
+	if registry == nil || selection.TestSuite != serviceaccess.CheckoutTestSuite || !contract.ValidRunProfile(selection.Profile) {
+		return false
+	}
+	entry, exists := registry.lookup(serviceaccess.NamedCheckoutOwner, selection)
+	return exists && entry.executionTarget == run.ExecutionTargetKubernetes && entry.benchmark == nil
+}
+
+// MatchesNamedCheckoutProfile compares a request to the reviewed selection by
+// registry lookup key. ApproveRun separately checks the candidate image.
+func MatchesNamedCheckoutProfile(selection, request run.Request) bool {
+	const owner = serviceaccess.NamedCheckoutOwner
+	return reportPolicyKeyFor(owner, selection) == reportPolicyKeyFor(owner, request)
+}
+
 // ApproveRun authorizes one exact request context and candidate image.
 func (registry *ReportPolicyRegistry) ApproveRun(
 	ctx context.Context,
@@ -412,13 +430,16 @@ func (registry *ReportPolicyRegistry) lookup(
 	principal string,
 	request run.Request,
 ) (reportPolicyValue, bool) {
-	entry, exists := registry.entries[reportPolicyKey{
+	entry, exists := registry.entries[reportPolicyKeyFor(principal, request)]
+	return entry, exists
+}
+
+func reportPolicyKeyFor(principal string, request run.Request) reportPolicyKey {
+	return reportPolicyKey{
 		principal: principal, testID: request.TestSuite,
 		catalogue: request.Catalogue, profile: request.Profile,
 		environment: request.Environment, policy: request.Policy,
-	}]
-
-	return entry, exists
+	}
 }
 
 func validReference(reference run.Reference) bool {

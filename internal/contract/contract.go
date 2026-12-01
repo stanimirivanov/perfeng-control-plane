@@ -259,6 +259,11 @@ func schemaReference(ref string) (string, bool) {
 // ValidateCreate checks a decoded value against the pinned CreateRun schema.
 func ValidateCreate(value any) error { return validate(schemas["CreateRun"], value) }
 
+// ValidRunProfile reports whether profile is accepted by the pinned CreateRun schema.
+func ValidRunProfile(profile string) bool {
+	return validate(schemas["CreateRun"].Properties["profile"], profile) == nil
+}
+
 // ValidateBaselineCreate checks a decoded value against CreateBaseline.
 func ValidateBaselineCreate(value any) error { return validate(schemas["CreateBaseline"], value) }
 
