@@ -130,6 +130,7 @@ validate: verify race fuzz supply-chain
 db-validate:
 	$(if $(PERFENG_TEST_DATABASE_URL),,$(error PERFENG_TEST_DATABASE_URL must name an authorized loopback disposable PostgreSQL database))
 	go test -vet=off -race -count=1 -timeout=3m -v ./internal/postgres
+	go test -vet=off -race -count=1 -timeout=3m -run "^TestNamedCheckoutWorkflow$$" -v ./internal/app
 
 kubernetes-validate:
 	$(if $(PERFENG_TEST_KUBECONFIG),,$(error PERFENG_TEST_KUBECONFIG must name the loopback kind-perfeng-test cluster kubeconfig))

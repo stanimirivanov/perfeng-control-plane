@@ -102,3 +102,14 @@ existing binding and audit tables and replaces the binding audit function.
 Use the normal bounded migration window. Validation can scan both tables under
 the schema change locks. It avoids data rewrites or backfills. Older inserts
 leave caller columns null, and already retained identities remain intact.
+
+## Verification
+
+Run `make verify` and `make db-validate` against the dedicated disposable
+PostgreSQL service. The named checkout workflow test sends a signed CI token
+through the mounted application handler and verifies that the accepted Run
+completes via fake Kubernetes Jobs and verified artifact fixtures. It checks the
+retained Service and creator, one Job per stage, the registered report bytes
+and policy, and the original acceptance after completion. The live released
+image, actual Keycloak and Kubernetes execution, and the named reader
+handoff remain part of the [release qualification](named-checkout-release-qualification.md).
