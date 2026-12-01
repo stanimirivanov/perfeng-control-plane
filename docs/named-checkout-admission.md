@@ -7,17 +7,18 @@
   Keycloak CI actor and caller for one Service.
 - Apply migration 0030 and provision exact current CI enrollment, delegation
   and `run:create` before enabling the mount.
+- Add the optional `readerClientId` and provision current HUMAN enrollment,
+  caller delegation and `run:read` for named checkout evidence reads.
 - Keep the selected checkout registry entry and its internal owner available
   while accepted Runs reconcile. Use the same key and payload for retries.
 - Remove the setting to restore legacy creation. Keep all existing Runs, exact
-  bindings and audits. Named-reader and live release qualification are tracked
-  separately in [#384](https://github.com/stanimirivanov/perfeng-control-plane/issues/384).
+  bindings and audits. Live release qualification is tracked in [#384](https://github.com/stanimirivanov/perfeng-control-plane/issues/384).
 
 ## Review and configure
 
 Mount one bounded, versioned JSON object read-only and set
 `PERFENG_NAMED_CHECKOUT_CONFIG_FILE` to its canonical absolute path. Supply
-every field below. Use the actual issuer realm, audience and signed Keycloak
+every required field below. Use the actual issuer realm, audience and signed Keycloak
 client ID from [qualified identity composition](identity-keycloak-qualification.md).
 The mounted CA file is PEM and also uses a canonical absolute path. The
 configured JWKS endpoint must share the issuer's HTTPS host and port. The
@@ -29,6 +30,7 @@ established CI credential distribution path.
 | `schemaVersion` | `1` |
 | `issuer`, `audience`, `jwksEndpoint`, `caFile` | Exact Keycloak realm and single control-plane audience, fixed HTTPS JWKS endpoint and mounted trust roots |
 | `subject`, `clientId` | Exact CI machine subject and unprefixed signed client ID. The runtime represents the caller as `client:<clientId>` |
+| `readerClientId` (optional) | Exact dedicated, unprefixed BFF client ID for delegated HUMAN reads. Use a different ID from `clientId` |
 | `serviceIssuer`, `serviceId` | Exact stable Service tuple |
 | `reviewReference` | Reviewed association reference recorded in the binding and audit |
 | `profile`, `catalogue`, `environment`, `policy` | One reviewed `checkout-api` registry profile, with `id`, `version` and `sha256` for each resource reference |
@@ -136,6 +138,55 @@ caller and Service may submit to the currently selected profile using that key.
 Any overwritten key pointer leaves the previous Run binding and audit intact.
 An authority change cannot take over an earlier key, even after expiry.
 
+## Enable the named reader
+
+Use `readerClientId` only with the reviewed Keycloak BFF client for the issuer
+and audience in this mount. In the schema-owner session, provision an enabled
+`HUMAN` enrollment for the named reader's exact signed subject and enabled
+delegation for the same actor to `client:<readerClientId>`, using the
+appropriate reviewed reference. Use the same enrollment and delegation
+procedure as for CI above, with the HUMAN kind and BFF caller. The Service
+operator grants `run:read` to the HUMAN actor for the selected Service with
+the [scoped grant path](service-access.md). The runtime login also needs:
+
+```sql
+GRANT SELECT ON perfeng_control.service_grants TO perfeng_runtime;
+```
+
+The mount activates named authentication for these three GETs:
+
+- `/v1/runs/{runId}`
+- `/v1/runs/{runId}/artifacts`
+- `/v1/runs/{runId}/artifacts/{artifactId}/content`
+
+These paths require the signed reader credential and current Service
+authorization. The original CI binding persists across CI identity rotation.
+Run detail and artifact metadata use the ordinary JSON shapes. The retained
+artifact locator in the metadata is a private provider identifier. Request
+content by artifact ID through the provider. The byte response is the
+original registered Analysis Report with a verified digest and size. The
+provider validates the report and candidate Run linkage and the Run's policy
+reference. Keep report access behind the approved BFF boundary.
+
+A 401 indicates a missing or invalid credential or inactive enrollment.
+A scoped 404 covers missing or unrelated evidence, lost caller delegation and
+revoked Service authority. A registered unsupported or advertised oversized
+object returns 422 after scope checks. On 503, inspect approved internal
+register-and-storage diagnostics for deadline, object availability or
+integrity failures. The response omits object details.
+
+The application log records authenticated reads that reach Service scope
+resolution. Each record includes the actor, caller, selected Service, validated
+Run and optional artifact IDs, and a fixed outcome. It includes the retained CI
+creator when the scope lookup authorizes access, including the final lookup
+after a content read. The records omit credentials, object locators, evidence
+bytes and backend error text.
+
+Remove only `readerClientId` and restart to restore existing Run read routing
+while keeping named CI admission. Revoke the Service grant or caller delegation
+to stop the reader immediately. Rollback keeps Run ownership, artifact
+registrations and the separately configured creator-scoped `/report-content`.
+
 ## Disable and recover
 
 Remove the setting and restart through the reviewed rollout path to return
@@ -164,6 +215,11 @@ PostgreSQL service. The named checkout workflow test sends a signed CI token
 through the mounted application handler and verifies that the accepted Run
 completes via fake Kubernetes Jobs and verified artifact fixtures. It checks the
 retained Service and creator, one Job per stage, the registered report bytes
-and policy, and the original acceptance after completion. The live released
-image, actual Keycloak and Kubernetes execution, and the named reader
-handoff remain part of the [release qualification](named-checkout-release-qualification.md).
+and policy, and the original acceptance after completion. The mounted reader
+test uses the documented runtime grants on a restricted PostgreSQL login. It
+verifies all three GETs, side-effect-free scoped denials, original bytes and
+headers, a bounded object-read failure, and next-request revocation with the
+same signed HUMAN credential. It also removes only `readerClientId` and
+checks that legacy reads resume while signed CI can create a fresh Run.
+The published image, actual Keycloak and Kubernetes execution remain part of the
+[release qualification](named-checkout-release-qualification.md).

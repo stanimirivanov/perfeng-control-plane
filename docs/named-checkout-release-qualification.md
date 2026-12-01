@@ -91,8 +91,9 @@ from the CI creator. [Creator-scoped operation] [Report operation contract]
 1. [Control Plane #385] is the first provider follow-up. It covers opt-in
    checkout admission by the reviewed CI machine and atomic retention of the
    Run, idempotency, exact Service and original creator.
-2. The subsequent provider read slice must serve all three named GETs for the
-   bound Run and enforce current grants. The release owner then approves a
+2. [Control Plane #388] provides the three named GETs and enforces current
+   grants using the [reviewed reader mount](named-checkout-admission.md#enable-the-named-reader).
+   The release owner then approves a
    reviewed source revision and scoped access, publishes a Linux AMD64 digest,
    and verifies the publication, source, applicable contract pins and pull.
 3. Before the rehearsal, confirm that the dedicated Kubernetes context and
@@ -117,6 +118,7 @@ remain pending.
 
 [Control Plane #384]: https://github.com/stanimirivanov/perfeng-control-plane/issues/384
 [Control Plane #385]: https://github.com/stanimirivanov/perfeng-control-plane/issues/385
+[Control Plane #388]: https://github.com/stanimirivanov/perfeng-control-plane/issues/388
 [Successful publish step]: https://github.com/stanimirivanov/perfeng-control-plane/actions/runs/38770304772/job/116544060162#step:7:1
 [Published contract lock]: https://github.com/stanimirivanov/perfeng-control-plane/blob/2a74a20f69773fd9d43072e41668087612cdbf9e/internal/contract/snapshot/lock.json#L1-L7
 [38740493555]: https://github.com/stanimirivanov/perfeng-control-plane/actions/runs/38740493555

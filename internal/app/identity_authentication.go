@@ -110,11 +110,11 @@ func NewNamedIdentityBoundary(enabled bool, runtime *NamedIdentityAuthentication
 	return httpapi.NewNamedIdentityBoundary(true, runtime.httpAuthenticate(false), operation)
 }
 
-func (runtime *NamedIdentityAuthentication) httpAuthenticate(reportContent bool) httpapi.NamedAuthenticate {
+func (runtime *NamedIdentityAuthentication) httpAuthenticate(hideDelegationDenial bool) httpapi.NamedAuthenticate {
 	return func(ctx context.Context, token string) (httpapi.NamedIdentity, error) {
 		value, err := runtime.AuthenticateIdentity(ctx, token)
-		if reportContent && errors.Is(err, authentication.ErrDelegationDenied) {
-			return httpapi.NamedIdentity{}, httpapi.ErrReportScopeNotFound
+		if hideDelegationDenial && errors.Is(err, authentication.ErrDelegationDenied) {
+			return httpapi.NamedIdentity{}, httpapi.ErrNamedScopeNotFound
 		}
 		if errors.Is(err, authentication.ErrUnauthenticated) {
 			return httpapi.NamedIdentity{}, httpapi.ErrNamedCredentialRejected

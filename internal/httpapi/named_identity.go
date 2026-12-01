@@ -14,9 +14,9 @@ import (
 // Composition translates the verifier's rejection; unknown failures are unavailable.
 var ErrNamedCredentialRejected = errors.New("named credential rejected")
 
-// ErrReportScopeNotFound hides scoped delegation denial for an otherwise
-// verified report credential. Other named operations retain their admission policy.
-var ErrReportScopeNotFound = errors.New("report identity outside scope")
+// ErrNamedScopeNotFound hides scoped delegation denial for an otherwise
+// verified credential on operations that use uniform scoped denial.
+var ErrNamedScopeNotFound = errors.New("named identity outside scope")
 
 // NamedIdentity is verified actor/caller input to a service operation, never a
 // request DTO, legacy principal or permission grant. The operation must check
@@ -70,7 +70,7 @@ func (h *namedIdentityBoundary) ServeHTTP(w http.ResponseWriter, r *http.Request
 		fail(w, 503, "UNAVAILABLE")
 		return
 	}
-	if errors.Is(err, ErrReportScopeNotFound) {
+	if errors.Is(err, ErrNamedScopeNotFound) {
 		fail(w, 404, "NOT_FOUND")
 		return
 	}

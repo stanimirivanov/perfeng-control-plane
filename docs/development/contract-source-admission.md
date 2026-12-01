@@ -60,6 +60,32 @@ Review the source binding for this operation with:
 make contract-source-admission CONTRACT_SOURCE=/absolute/path/to/perfeng-contracts CONTRACT_SOURCE_ADMISSION_ARGS='--snapshot=internal/contract/report-content'
 ```
 
+## Named checkout artifact reads
+
+The named checkout reader selects `getRunArtifactContent` from Run API 0.7.0.
+Its [ledger](../../internal/contract/named-checkout-reader/lock.json) pins the
+operation path object and the `ArtifactContent` response object from
+`perfeng-contracts` commit `22d2638d4983abafe845d63a228e523bd30d2e00`.
+
+```sh
+make contract-source-admission CONTRACT_SOURCE=/absolute/path/to/perfeng-contracts CONTRACT_SOURCE_ADMISSION_ARGS='--snapshot=internal/contract/named-checkout-reader'
+```
+
+The same commit contains `schemas/analysis/v1/analysis-result.schema.json`
+and `examples/analysis/slo-pass-regression-fail.json`. Both files have the
+same SHA-256 digests as the provider's existing `report-content/` copies.
+The named reader reuses those copies and records their digests separately from
+the wire inventory. Verify the shared bytes independently from the provider
+repository root with the local contracts repository:
+
+```sh
+for path in schemas/analysis/v1/analysis-result.schema.json examples/analysis/slo-pass-regression-fail.json; do
+  GIT_NO_LAZY_FETCH=1 git -C /absolute/path/to/perfeng-contracts --no-replace-objects -c protocol.allow=never \
+    cat-file blob "22d2638d4983abafe845d63a228e523bd30d2e00:$path" |
+    cmp - "internal/contract/report-content/$path" || exit 1
+done
+```
+
 ## Trust and rollout limits
 
 This is the C6b source-binding prerequisite. It proves agreement with reviewed

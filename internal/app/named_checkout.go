@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/stanimirivanov/perfeng-control-plane/internal/authentication"
@@ -27,6 +28,7 @@ type namedCheckoutFile struct {
 	CAFile          string        `json:"caFile"`
 	Subject         string        `json:"subject"`
 	ClientID        string        `json:"clientId"`
+	ReaderClientID  string        `json:"readerClientId,omitempty"`
 	ServiceIssuer   string        `json:"serviceIssuer"`
 	ServiceID       string        `json:"serviceId"`
 	ReviewReference string        `json:"reviewReference"`
@@ -37,9 +39,10 @@ type namedCheckoutFile struct {
 }
 
 type namedCheckoutMount struct {
-	identity  NamedIdentityConfig
-	authority serviceaccess.CheckoutAuthority
-	profile   run.Request
+	identity       NamedIdentityConfig
+	authority      serviceaccess.CheckoutAuthority
+	profile        run.Request
+	readerClientID string
 }
 
 func loadNamedCheckoutMount(path string, registry *registry.ReportPolicyRegistry) (*namedCheckoutMount, error) {
@@ -76,14 +79,18 @@ func loadNamedCheckoutMount(path string, registry *registry.ReportPolicyRegistry
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, configurationError(namedCheckoutConfigVariable)
 	}
+	clients := map[string]string{document.ClientID: "CI"}
+	if document.ReaderClientID != "" {
+		clients[document.ReaderClientID] = "HUMAN"
+	}
 	return &namedCheckoutMount{
 		identity: NamedIdentityConfig{
 			Profile: authentication.IdentityProfile{
-				Issuer: document.Issuer, Audience: document.Audience, Clients: map[string]string{document.ClientID: "CI"},
+				Issuer: document.Issuer, Audience: document.Audience, Clients: clients,
 			},
 			JWKSEndpoint: document.JWKSEndpoint, Roots: roots,
 		},
-		authority: authority, profile: profile,
+		authority: authority, profile: profile, readerClientID: document.ReaderClientID,
 	}, nil
 }
 
@@ -91,10 +98,10 @@ func decodeNamedCheckoutFile(data []byte, document *namedCheckoutFile) bool {
 	if !jsondocument.Valid(data, maximumNamedCheckoutFileBytes) {
 		return false
 	}
-	fields, exact := jsondocument.ExactObject(data,
+	fields, exact := jsondocument.ObjectFields(data, []string{
 		"schemaVersion", "issuer", "audience", "jwksEndpoint", "caFile", "subject", "clientId",
 		"serviceIssuer", "serviceId", "reviewReference", "profile", "catalogue", "environment", "policy",
-	)
+	}, "readerClientId")
 	if !exact {
 		return false
 	}
@@ -103,7 +110,11 @@ func decodeNamedCheckoutFile(data []byte, document *namedCheckoutFile) bool {
 			return false
 		}
 	}
-	return jsondocument.Decode(data, document)
+	if !jsondocument.Decode(data, document) {
+		return false
+	}
+	_, readerConfigured := fields["readerClientId"]
+	return !readerConfigured || (strings.TrimSpace(document.ReaderClientID) != "" && document.ReaderClientID != document.ClientID)
 }
 
 func readNamedCheckoutFile(path string) ([]byte, error) {

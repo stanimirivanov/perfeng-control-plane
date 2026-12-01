@@ -128,6 +128,10 @@ func TestNamedCheckoutRuntimeSelectsOneAuthorityAndPreservesWire(t *testing.T) {
 		{"catalogue digest alias", `"sha256":`, `"SHA256":`},
 		{"environment digest alias", `"environment":{`, `"environment":{"SHA256":"unused",`},
 		{"policy digest alias", `"policy":{`, `"policy":{"SHA256":"unused",`},
+		{"reader alias", `"clientId":`, `"ReaderClientId":"console","clientId":`},
+		{"empty reader client", `"clientId":`, `"readerClientId":"","clientId":`},
+		{"null reader client", `"clientId":`, `"readerClientId":null,"clientId":`},
+		{"shared reader and CI client", `"clientId":`, `"readerClientId":"ci","clientId":`},
 	} {
 		t.Run(invalid.name, func(t *testing.T) {
 			changed := bytes.Replace(mountJSON, []byte(invalid.field), []byte(invalid.replacement), 1)
