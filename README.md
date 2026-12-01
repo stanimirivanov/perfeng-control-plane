@@ -134,12 +134,15 @@ go.mod and go.sum pin all dependencies. This Go repository does not need Python,
 uv or Ruff.
 
 Pull requests build the container and verify its platform, non-root identity,
-entry point, source-revision label and offline registry validator. After a change
-has merged to `main`, run **Build and optionally publish control-plane image**
-manually with `publish=true`. The workflow pushes a unique run-scoped tag, pulls
-the registry digest back, verifies the published bytes, and prints the immutable
-GHCR reference for the environment repository. It does not publish mutable
-release or `latest` tags.
+entry point, source-revision label and offline registry validator. Run
+**Build and optionally publish control-plane image** manually from `main` with
+`source_sha` set to the full lowercase SHA of the reviewed source commit. The
+commit must be reachable from the `main` revision captured at dispatch. Use
+`publish=false` to build and verify locally on the runner. For an approved
+publication, use `publish=true` to push a unique source-, run- and attempt-scoped
+tag, pull its registry digest back and verify the published bytes. The run
+summary records the checked-out source SHA, publisher workflow SHA, run ID and
+attempt, and the immutable GHCR reference after publication.
 
 Start with the [documentation map](docs/README.md) and
 [contributor policy](CONTRIBUTING.md). The
