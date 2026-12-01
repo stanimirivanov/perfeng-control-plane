@@ -81,6 +81,19 @@ func fileSource(name string, lock ledger, overrides map[string]string) (string, 
 	if !fs.ValidPath(name) || !strings.HasSuffix(name, ".json") || strings.ContainsAny(name, ":\\%\n\r") {
 		return "", "", fmt.Errorf("invalid selected path %q", name)
 	}
+	var checkoutWirePath string
+	switch name {
+	case "operation.json":
+		checkoutWirePath = "api/run-management/v1/source/paths/v1_runs_{runId}_artifacts_{artifactId}_content.json"
+	case "response.json":
+		checkoutWirePath = "api/run-management/v1/source/components/responses/ArtifactContent.json"
+	}
+	if checkoutWirePath != "" {
+		if _, ok := overrides[name]; ok {
+			return "", "", fmt.Errorf("checkout reader wire path has a family override: %s", name)
+		}
+		return lock.Commit, checkoutWirePath, nil
+	}
 	if commit, ok := overrides[name]; ok {
 		return commit, name, nil
 	}

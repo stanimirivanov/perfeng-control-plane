@@ -65,7 +65,7 @@ func NewApplicationRuntime(
 	if err != nil {
 		return nil, ErrInvalidConfiguration
 	}
-	handler, err = composeNamedCheckoutReads(handler, resources, config.HTTPServer.WriteTimeout)
+	handler, err = composeNamedCheckoutReads(handler, resources, config.HTTPServer.WriteTimeout, logger)
 	if err != nil {
 		return nil, ErrInvalidConfiguration
 	}

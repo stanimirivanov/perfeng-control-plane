@@ -110,6 +110,27 @@ func TestSourceMappingKeepsFamilyOverridesAndRenames(t *testing.T) {
 	}
 }
 
+func TestCheckoutReaderWireSourcePaths(t *testing.T) {
+	lock := ledger{Commit: "primary"}
+	for _, test := range []struct{ name, source string }{
+		{"operation.json", "api/run-management/v1/source/paths/v1_runs_{runId}_artifacts_{artifactId}_content.json"},
+		{"response.json", "api/run-management/v1/source/components/responses/ArtifactContent.json"},
+	} {
+		commit, path, err := fileSource(test.name, lock, nil)
+		if err != nil || commit != lock.Commit || path != test.source {
+			t.Fatalf("incorrect source mapping for %s: %s %s %v", test.name, commit, path, err)
+		}
+		if _, _, err := fileSource(test.name, lock, map[string]string{test.name: "override"}); err == nil {
+			t.Fatalf("family override accepted for %s", test.name)
+		}
+	}
+	for _, name := range []string{"source/operation.json", "ArtifactContent.json", "response-extra.json"} {
+		if _, _, err := fileSource(name, lock, nil); err == nil {
+			t.Errorf("unreviewed checkout reader path accepted: %s", name)
+		}
+	}
+}
+
 func TestAttestationRefusesInvalidSourceClaims(t *testing.T) {
 	for _, test := range []struct{ name, commit, path string }{
 		{"abbreviated commit", "abcd1234", "openapi.json"},

@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,9 +22,11 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/stanimirivanov/perfeng-control-plane/internal/contract"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/objectstore"
+	"github.com/stanimirivanov/perfeng-control-plane/internal/postgres"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/registry"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/reportcontent"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/run"
@@ -30,6 +35,7 @@ import (
 
 func TestNamedCheckoutReader(t *testing.T) {
 	repository, writer := checkoutWorkflowDatabase(t)
+	runtimeDSN, runtimeRole := checkoutReaderLogin(t, writer)
 	issuer, caFile, token := checkoutTokenFixture(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -63,14 +69,18 @@ func TestNamedCheckoutReader(t *testing.T) {
 		}},
 	})
 	config.NamedCheckoutConfigFile = filepath.Join(t.TempDir(), "checkout.json")
-	writeMixedJSON(t, config.NamedCheckoutConfigFile, map[string]any{
-		"schemaVersion": 1, "issuer": issuer, "audience": "checkout-api", "jwksEndpoint": issuer + "/keys",
-		"caFile": caFile, "subject": "pipeline", "clientId": "ci", "readerClientId": "console",
-		"serviceIssuer": "urn:services", "serviceId": "checkout", "reviewReference": "review/385",
-		"profile": request.Profile, "catalogue": request.Catalogue, "environment": request.Environment, "policy": request.Policy,
-	})
+	mount := namedCheckoutFile{
+		SchemaVersion: 1, Issuer: issuer, Audience: "checkout-api", JWKSEndpoint: issuer + "/keys",
+		CAFile: caFile, Subject: "pipeline", ClientID: "ci", ReaderClientID: "console",
+		ServiceIssuer: "urn:services", ServiceID: "checkout", ReviewReference: "review/385",
+		Profile: request.Profile, Catalogue: request.Catalogue, Environment: request.Environment, Policy: request.Policy,
+	}
+	writeMixedJSON(t, config.NamedCheckoutConfigFile, mount)
 	builders := validStartupResourceBuilders(t, nil, repository)
 	builders.authentication = NewAuthentication
+	builders.database = func(ctx context.Context, _ DatabaseConfig) (Database, error) {
+		return postgres.Open(ctx, runtimeDSN)
+	}
 	bucket := &namedReaderBucket{}
 	builders.artifactStorage = func(context.Context, ArtifactStorageConfig) (*ArtifactStorageResources, error) {
 		store, err := objectstore.NewS3ArtifactAccess(bucket, objectstore.S3ArtifactAccessConfig{
@@ -90,9 +100,11 @@ func TestNamedCheckoutReader(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	var logOutput bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logOutput, nil))
 	start := func(config ApplicationConfig, resources *StartupResources) http.Handler {
 		t.Helper()
-		startup, err := NewApplicationRuntime(config, resources, testLogger())
+		startup, err := NewApplicationRuntime(config, resources, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,16 +116,21 @@ func TestNamedCheckoutReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	ci := token("pipeline", "ci")
-	post := httptest.NewRequest(http.MethodPost, "/v1/runs", bytes.NewReader(body))
-	post.Header.Set("Authorization", "Bearer "+ci)
-	post.Header.Set("Content-Type", "application/json")
-	post.Header.Set("Idempotency-Key", "fixture-named-checkout-reader")
-	created := httptest.NewRecorder()
-	handler.ServeHTTP(created, post)
-	var snapshot run.Run
-	if err := json.Unmarshal(created.Body.Bytes(), &snapshot); err != nil || created.Code != http.StatusCreated || snapshot.ID == "" {
-		t.Fatalf("cannot submit named checkout: %d %v", created.Code, err)
+	submitCI := func(t *testing.T, key string) (*httptest.ResponseRecorder, run.Run) {
+		t.Helper()
+		post := httptest.NewRequest(http.MethodPost, "/v1/runs", bytes.NewReader(body))
+		post.Header.Set("Authorization", "Bearer "+ci)
+		post.Header.Set("Content-Type", "application/json")
+		post.Header.Set("Idempotency-Key", key)
+		created := httptest.NewRecorder()
+		handler.ServeHTTP(created, post)
+		var snapshot run.Run
+		if err := json.Unmarshal(created.Body.Bytes(), &snapshot); err != nil || created.Code != http.StatusCreated || snapshot.ID == "" {
+			t.Fatalf("cannot submit named checkout: %d %v", created.Code, err)
+		}
+		return created, snapshot
 	}
+	created, snapshot := submitCI(t, "fixture-named-checkout-reader")
 
 	get := func(t *testing.T, path, credential string, want int, change ...func(*http.Request)) *httptest.ResponseRecorder {
 		t.Helper()
@@ -143,6 +160,10 @@ func TestNamedCheckoutReader(t *testing.T) {
 	}
 	developer := token("developer", "console")
 	path := "/v1/runs/" + snapshot.ID
+	t.Run("reader requires the Service grant table privilege", func(t *testing.T) {
+		get(t, path, developer, 500)
+	})
+	exec(`GRANT SELECT ON perfeng_control.service_grants TO ` + runtimeRole)
 	response := get(t, path, developer, 200)
 	if !bytes.Equal(response.Body.Bytes(), created.Body.Bytes()) {
 		t.Fatal("reader did not receive the exact ordinary Run snapshot")
@@ -203,6 +224,44 @@ func TestNamedCheckoutReader(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, values, value)
 		}
 	}
+
+	assertReadAudit := func(t *testing.T, want map[string]string, forbidden ...string) {
+		t.Helper()
+		var entry map[string]any
+		if err := json.Unmarshal(logOutput.Bytes(), &entry); err != nil {
+			t.Fatalf("expected one named read audit record: %v", err)
+		}
+		for key, value := range want {
+			if entry[key] != value {
+				t.Errorf("audit field %s = %v, want %s", key, entry[key], value)
+			}
+		}
+		for _, value := range forbidden {
+			if strings.Contains(logOutput.String(), value) {
+				t.Fatal("named read audit included excluded data")
+			}
+		}
+	}
+
+	t.Run("audit authorized and scoped denied reads", func(t *testing.T) {
+		logOutput.Reset()
+		get(t, contentPath, developer, 200)
+		assertReadAudit(t, map[string]string{
+			"msg": "named checkout read", "operation": "read_artifact", "outcome": "ok",
+			"service_issuer": "urn:services", "service_id": "checkout",
+			"actor_issuer": issuer, "actor_id": "developer", "caller_issuer": issuer, "caller_id": "client:console",
+			"run_id": snapshot.ID, "artifact_id": report.ID, "creator_issuer": issuer, "creator_id": "pipeline",
+		}, developer, ci, report.URI, "candidateArtifact")
+
+		unrelated := token("other", "console")
+		logOutput.Reset()
+		get(t, contentPath, unrelated, 404)
+		assertReadAudit(t, map[string]string{
+			"msg": "named checkout read", "operation": "read_artifact", "outcome": "not_found",
+			"actor_id": "other", "caller_id": "client:console", "service_id": "checkout",
+			"run_id": snapshot.ID, "artifact_id": report.ID,
+		}, unrelated, report.URI, "creator_issuer", "creator_id", "pipeline")
+	})
 
 	t.Run("syntax rejects before storage", func(t *testing.T) {
 		reads := bucket.calls
@@ -285,20 +344,40 @@ func TestNamedCheckoutReader(t *testing.T) {
 		if bucket.calls != reads {
 			t.Fatal("a denied read touched object storage")
 		}
+	})
 
-		// Once the reader is switched off, ordinary static reads return to
-		// their established owner scope, including the unbound legacy Run.
-		legacyConfig := config
-		legacyConfig.NamedCheckoutConfigFile = ""
-		previous := resources.namedCheckout
-		resources.namedCheckout = nil
-		handler = start(legacyConfig, resources)
-		resources.namedCheckout = previous
-		get(t, "/v1/runs/"+legacyRun.Run.ID, "legacy-reader-fixture", 200)
-		get(t, "/v1/runs/"+legacyRun.Run.ID+"/artifacts", "legacy-reader-fixture", 200)
+	t.Run("rollback only the reader mount option", func(t *testing.T) {
+		legacyRun, err := repository.Accept(t.Context(), "operator", "fixture-rollback-legacy-run", request, run.ExecutionTargetKubernetes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rollback := mount
+		rollback.ReaderClientID = ""
+		rollbackConfig := config
+		rollbackConfig.NamedCheckoutConfigFile = filepath.Join(t.TempDir(), "checkout.json")
+		writeMixedJSON(t, rollbackConfig.NamedCheckoutConfigFile, rollback)
+		rollbackResources, err := newStartupResources(t.Context(), rollbackConfig, builders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := rollbackResources.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		previous := handler
+		handler = start(rollbackConfig, rollbackResources)
+		defer func() { handler = previous }()
+
+		legacyPath := "/v1/runs/" + legacyRun.Run.ID
+		get(t, legacyPath, "legacy-reader-fixture", 200)
+		get(t, legacyPath+"/artifacts", "legacy-reader-fixture", 200)
 		get(t, path, "legacy-reader-fixture", 404)
 		get(t, path, developer, 401)
-		handler = start(config, resources)
+		_, afterRollback := submitCI(t, "fixture-ci-create-after-reader-rollback")
+		if afterRollback.ID == snapshot.ID {
+			t.Fatal("signed CI did not create a fresh Run after reader rollback")
+		}
 	})
 
 	t.Run("verified report and creator-only report are independent", func(t *testing.T) {
@@ -376,9 +455,46 @@ func TestNamedCheckoutReader(t *testing.T) {
 		bucket.failure = nil
 	})
 
+	t.Run("object read deadline releases no evidence", func(t *testing.T) {
+		boundedConfig := config
+		boundedConfig.HTTPServer.WriteTimeout = time.Second
+		previous := handler
+		handler = start(boundedConfig, resources)
+		defer func() { handler = previous }()
+
+		var stopped error
+		bucket.awaitRead = func(ctx context.Context) error {
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				stopped = ctx.Err()
+			case <-timer.C:
+				stopped = errors.New("storage deadline was not propagated")
+			}
+			return errors.New("object unavailable s3://private/deadline")
+		}
+		defer func() { bucket.awaitRead = nil }()
+		logOutput.Reset()
+		response := get(t, contentPath, developer, 503)
+		var failure struct{ Code, Message, RequestID string }
+		if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil ||
+			failure.Code != "UNAVAILABLE" || failure.Message != "Service Unavailable" || failure.RequestID == "" {
+			t.Fatalf("timed-out read did not return the safe unavailable response: %v", err)
+		}
+		if !errors.Is(stopped, context.DeadlineExceeded) || bucket.bytesRead != 0 {
+			t.Fatalf("object read stopped with %v after streaming %d bytes", stopped, bucket.bytesRead)
+		}
+		assertReadAudit(t, map[string]string{
+			"outcome": "unavailable", "actor_id": "developer", "run_id": snapshot.ID, "artifact_id": report.ID,
+		}, developer, "s3://", "object unavailable", "candidateArtifact", "creator_id")
+	})
+
 	t.Run("revocation during object read", func(t *testing.T) {
 		bucket.beforeRead = func() { revoke(false) }
+		logOutput.Reset()
 		get(t, contentPath, developer, 404)
+		assertReadAudit(t, map[string]string{"outcome": "not_found"}, "creator_id", "creator_issuer", "pipeline")
 		bucket.beforeRead = nil
 		revoke(true)
 	})
@@ -396,7 +512,7 @@ func TestNamedCheckoutReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		previous := resources.namedCheckout
-		resources.namedCheckout, err = newNamedCheckoutRuntime(rotatedMount, repository, reviewed)
+		resources.namedCheckout, err = newNamedCheckoutRuntime(rotatedMount, resources.Database, reviewed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,8 +523,48 @@ func TestNamedCheckoutReader(t *testing.T) {
 		handler = start(config, resources)
 		exec(`UPDATE perfeng_control.service_grants SET enabled=false
 			WHERE service_id='checkout' AND actor_id='pipeline' AND permission='run:create'`)
+		logOutput.Reset()
 		get(t, contentPath, developer, 200)
+		assertReadAudit(t, map[string]string{"outcome": "ok", "creator_id": "pipeline"}, "rotated-pipeline")
 	})
+}
+
+// checkoutReaderLogin applies the documented runtime grants used by these
+// routes. The schema owner provisions fixtures and grants on a separate connection.
+func checkoutReaderLogin(t *testing.T, writer *pgx.Conn) (dsn, quotedRole string) {
+	t.Helper()
+	config := writer.Config()
+	role := "reader_" + config.Database
+	quotedRole = pgx.Identifier{role}.Sanitize()
+	if _, err := writer.Exec(t.Context(), "CREATE ROLE "+quotedRole+" LOGIN"); err != nil {
+		t.Fatal("cannot create disposable reader runtime login")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := writer.Exec(ctx, "DROP OWNED BY "+quotedRole); err != nil {
+			t.Error("cannot remove disposable reader runtime grants")
+		}
+		if _, err := writer.Exec(ctx, "DROP ROLE "+quotedRole); err != nil {
+			t.Error("cannot remove disposable reader runtime login")
+		}
+	})
+	for _, grant := range []string{
+		`GRANT USAGE ON SCHEMA perfeng_control TO `,
+		`GRANT SELECT, INSERT, UPDATE ON perfeng_control.runs, perfeng_control.create_bindings TO `,
+		`GRANT SELECT ON perfeng_control.artifacts TO `,
+		`GRANT SELECT ON perfeng_control.identity_enrollments, perfeng_control.identity_delegations,
+			perfeng_control.run_services TO `,
+		`GRANT EXECUTE ON FUNCTION perfeng_control.lock_named_checkout_authority(text,text,text,text,text),
+			perfeng_control.bind_named_checkout(text,text,text,text,text,text,text,text) TO `,
+	} {
+		if _, err := writer.Exec(t.Context(), grant+quotedRole); err != nil {
+			t.Fatal("cannot grant disposable reader runtime privileges")
+		}
+	}
+	address := url.URL{Scheme: "postgres", User: url.User(role), Path: "/" + config.Database,
+		Host: net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))), RawQuery: "sslmode=disable"}
+	return address.String(), quotedRole
 }
 
 func candidateRunLink(runID string) []byte {
@@ -431,6 +587,7 @@ type namedReaderBucket struct {
 	declaredLength int64
 	failure        error
 	beforeRead     func()
+	awaitRead      func(context.Context) error
 	calls          int
 	bytesRead      int
 }
@@ -450,6 +607,9 @@ func (bucket *namedReaderBucket) GetObject(ctx context.Context, in *s3.GetObject
 	}
 	if bucket.beforeRead != nil {
 		bucket.beforeRead()
+	}
+	if bucket.awaitRead != nil {
+		return nil, bucket.awaitRead(ctx)
 	}
 	if bucket.failure != nil {
 		return nil, bucket.failure

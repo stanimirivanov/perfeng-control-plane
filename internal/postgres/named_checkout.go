@@ -77,18 +77,20 @@ func checkoutAuthorityResult(allowed bool, err error) error {
 	return nil
 }
 
-// GetNamedCheckoutReadOwner observes current HUMAN enrollment, exact delegation,
+// GetNamedCheckoutReadScope observes current HUMAN enrollment, exact delegation,
 // selected Service run:read and the immutable checkout binding in one statement.
-// The returned owner is scoped to this Run. An absent or invisible Run returns
-// run.ErrNotFound. Long reads must recheck after external I/O before disclosure.
-func (r *Repository) GetNamedCheckoutReadOwner(
+// The returned owner and original creator are scoped to this Run. An absent or
+// invisible Run returns run.ErrNotFound with no binding details. Long reads
+// must recheck after external I/O before disclosure.
+func (r *Repository) GetNamedCheckoutReadScope(
 	ctx context.Context, service, actor, caller serviceaccess.Identity, runID string,
-) (string, error) {
+) (string, serviceaccess.Identity, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	var owner string
+	var creator serviceaccess.Identity
 	err := r.db.QueryRowContext(ctx, `
-		SELECT b.owner_principal
+		SELECT b.owner_principal, b.creator_issuer, b.creator_id
 		FROM perfeng_control.run_services b
 		JOIN perfeng_control.runs r ON r.run_id=b.run_id AND r.principal=b.owner_principal
 		JOIN perfeng_control.service_grants g USING (service_issuer, service_id)
@@ -100,6 +102,9 @@ func (r *Repository) GetNamedCheckoutReadOwner(
 			AND g.actor_issuer=$5 AND g.actor_id=$6 AND g.permission='run:read' AND g.enabled
 			AND e.actor_kind='HUMAN' AND e.enabled AND d.issuer=$7 AND d.caller_id=$8 AND d.enabled`,
 		runID, serviceaccess.NamedCheckoutOwner, service.Issuer, service.ID,
-		actor.Issuer, actor.ID, caller.Issuer, caller.ID, serviceaccess.CheckoutTestSuite).Scan(&owner)
-	return owner, storageError(err)
+		actor.Issuer, actor.ID, caller.Issuer, caller.ID, serviceaccess.CheckoutTestSuite).Scan(&owner, &creator.Issuer, &creator.ID)
+	if err != nil {
+		return "", serviceaccess.Identity{}, storageError(err)
+	}
+	return owner, creator, nil
 }

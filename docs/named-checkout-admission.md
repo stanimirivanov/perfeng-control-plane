@@ -175,6 +175,13 @@ object returns 422 after scope checks. On 503, inspect approved internal
 register-and-storage diagnostics for deadline, object availability or
 integrity failures. The response omits object details.
 
+The application log records authenticated reads that reach Service scope
+resolution. Each record includes the actor, caller, selected Service, validated
+Run and optional artifact IDs, and a fixed outcome. It includes the retained CI
+creator when the scope lookup authorizes access, including the final lookup
+after a content read. The records omit credentials, object locators, evidence
+bytes and backend error text.
+
 Remove only `readerClientId` and restart to restore existing Run read routing
 while keeping named CI admission. Revoke the Service grant or caller delegation
 to stop the reader immediately. Rollback keeps Run ownership, artifact
@@ -209,7 +216,10 @@ through the mounted application handler and verifies that the accepted Run
 completes via fake Kubernetes Jobs and verified artifact fixtures. It checks the
 retained Service and creator, one Job per stage, the registered report bytes
 and policy, and the original acceptance after completion. The mounted reader
-test verifies all three GETs, original bytes and headers, and next-request
-revocation with the same signed HUMAN credential. The published image, actual
-Keycloak and Kubernetes execution remain part of the
+test uses the documented runtime grants on a restricted PostgreSQL login. It
+verifies all three GETs, side-effect-free scoped denials, original bytes and
+headers, a bounded object-read failure, and next-request revocation with the
+same signed HUMAN credential. It also removes only `readerClientId` and
+checks that legacy reads resume while signed CI can create a fresh Run.
+The published image, actual Keycloak and Kubernetes execution remain part of the
 [release qualification](named-checkout-release-qualification.md).

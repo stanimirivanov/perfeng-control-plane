@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -12,10 +14,10 @@ import (
 )
 
 type namedCheckoutReadStore interface {
-	// GetNamedCheckoutReadOwner resolves the retained checkout owner with
+	// GetNamedCheckoutReadScope resolves the retained owner and original CI creator with
 	// current HUMAN enrollment, caller delegation and selected Service grant.
 	// An unrelated, revoked, missing or unbound Run returns run.ErrNotFound.
-	GetNamedCheckoutReadOwner(ctx context.Context, service, actor, caller serviceaccess.Identity, runID string) (string, error)
+	GetNamedCheckoutReadScope(ctx context.Context, service, actor, caller serviceaccess.Identity, runID string) (string, serviceaccess.Identity, error)
 }
 
 type namedCheckoutReader struct {
@@ -23,9 +25,10 @@ type namedCheckoutReader struct {
 	scope    namedCheckoutReadStore
 	service  serviceaccess.Identity
 	reports  *reportcontent.Reader
+	logger   *slog.Logger
 }
 
-func composeNamedCheckoutReads(api http.Handler, resources *StartupResources, writeTimeout time.Duration) (http.Handler, error) {
+func composeNamedCheckoutReads(api http.Handler, resources *StartupResources, writeTimeout time.Duration, logger *slog.Logger) (http.Handler, error) {
 	checkout := resources.namedCheckout
 	if checkout == nil || checkout.readerClientID == "" {
 		return api, nil
@@ -38,7 +41,10 @@ func composeNamedCheckoutReads(api http.Handler, resources *StartupResources, wr
 	if err != nil {
 		return nil, err
 	}
-	reader := &namedCheckoutReader{resources.Database, scope, checkout.authority.Service, reports}
+	reader := &namedCheckoutReader{
+		database: resources.Database, scope: scope, service: checkout.authority.Service,
+		reports: reports, logger: logger,
+	}
 	named, err := httpapi.NewNamedIdentityBoundary(true, checkout.authenticator.httpAuthenticate(true), httpapi.NewNamedCheckoutReadOperation(reader))
 	if err != nil {
 		return nil, err
@@ -55,13 +61,14 @@ func composeNamedCheckoutReads(api http.Handler, resources *StartupResources, wr
 	}), nil
 }
 
-func (r *namedCheckoutReader) owner(ctx context.Context, identity httpapi.NamedIdentity, runID string) (string, error) {
-	return r.scope.GetNamedCheckoutReadOwner(ctx, r.service, identity.Actor, identity.Caller, runID)
+func (r *namedCheckoutReader) readScope(ctx context.Context, identity httpapi.NamedIdentity, runID string) (string, serviceaccess.Identity, error) {
+	return r.scope.GetNamedCheckoutReadScope(ctx, r.service, identity.Actor, identity.Caller, runID)
 }
 
 // GetRun returns the ordinary Run snapshot after observing current named scope.
-func (r *namedCheckoutReader) GetRun(ctx context.Context, identity httpapi.NamedIdentity, runID string) (run.Run, error) {
-	owner, err := r.owner(ctx, identity, runID)
+func (r *namedCheckoutReader) GetRun(ctx context.Context, identity httpapi.NamedIdentity, runID string) (_ run.Run, err error) {
+	owner, creator, err := r.readScope(ctx, identity, runID)
+	defer func() { r.audit(ctx, "get_run", identity, runID, "", creator, err) }()
 	if err != nil {
 		return run.Run{}, err
 	}
@@ -80,8 +87,9 @@ func (r *namedCheckoutReader) ownedRun(ctx context.Context, owner, runID string)
 }
 
 // ListArtifacts returns the directly registered metadata after observing current named scope.
-func (r *namedCheckoutReader) ListArtifacts(ctx context.Context, identity httpapi.NamedIdentity, runID string) ([]run.Artifact, error) {
-	owner, err := r.owner(ctx, identity, runID)
+func (r *namedCheckoutReader) ListArtifacts(ctx context.Context, identity httpapi.NamedIdentity, runID string) (_ []run.Artifact, err error) {
+	owner, creator, err := r.readScope(ctx, identity, runID)
+	defer func() { r.audit(ctx, "list_artifacts", identity, runID, "", creator, err) }()
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +107,9 @@ func (r *namedCheckoutReader) ListArtifacts(ctx context.Context, identity httpap
 
 // ReadArtifact verifies the scoped original report and observes authority again
 // after storage I/O. It holds no database transaction across that I/O.
-func (r *namedCheckoutReader) ReadArtifact(ctx context.Context, identity httpapi.NamedIdentity, runID, artifactID string) ([]byte, error) {
-	owner, err := r.owner(ctx, identity, runID)
+func (r *namedCheckoutReader) ReadArtifact(ctx context.Context, identity httpapi.NamedIdentity, runID, artifactID string) (_ []byte, err error) {
+	owner, creator, err := r.readScope(ctx, identity, runID)
+	defer func() { r.audit(ctx, "read_artifact", identity, runID, artifactID, creator, err) }()
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +118,42 @@ func (r *namedCheckoutReader) ReadArtifact(ctx context.Context, identity httpapi
 		return nil, err
 	}
 	body, readErr := r.reports.ReadCheckout(ctx, owner, selected, artifactID)
-	if _, err := r.owner(ctx, identity, runID); err != nil {
+	if _, creator, err = r.readScope(ctx, identity, runID); err != nil {
 		return nil, err
 	}
 	return body, readErr
+}
+
+func (r *namedCheckoutReader) audit(
+	ctx context.Context, operation string, identity httpapi.NamedIdentity,
+	runID, artifactID string, creator serviceaccess.Identity, err error,
+) {
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	outcome := "internal_error"
+	switch {
+	case err == nil:
+		outcome = "ok"
+	case errors.Is(err, run.ErrNotFound):
+		outcome = "not_found"
+	case errors.Is(err, run.ErrValidation):
+		outcome = "validation_failed"
+	case errors.Is(err, run.ErrUnavailable), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		outcome = "unavailable"
+	}
+	attributes := []slog.Attr{
+		slog.String("operation", operation), slog.String("outcome", outcome),
+		slog.String("actor_issuer", identity.Actor.Issuer), slog.String("actor_id", identity.Actor.ID),
+		slog.String("caller_issuer", identity.Caller.Issuer), slog.String("caller_id", identity.Caller.ID),
+		slog.String("service_issuer", r.service.Issuer), slog.String("service_id", r.service.ID),
+		slog.String("run_id", runID),
+	}
+	if artifactID != "" {
+		attributes = append(attributes, slog.String("artifact_id", artifactID))
+	}
+	if creator.Valid() {
+		attributes = append(attributes, slog.String("creator_issuer", creator.Issuer), slog.String("creator_id", creator.ID))
+	}
+	r.logger.LogAttrs(ctx, slog.LevelInfo, "named checkout read", attributes...)
 }
