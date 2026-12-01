@@ -26,8 +26,8 @@
 Using the existing scoped registry access, an independent
 `docker pull --platform linux/amd64` of the digest resolved that same digest
 with the image layers already cached. Image inspection matched Linux AMD64
-and the OCI source revision. The following verification passed with Docker
-running the image offline.
+and the OCI source revision. The following verifier passed. It checks image
+metadata and runs `validate-registry -h` in a network-disabled container.
 
 ```sh
 GOTOOLCHAIN=go1.26.11 go run ./cmd/verify-image verify \
@@ -95,14 +95,18 @@ from the CI creator. [Creator-scoped operation] [Report operation contract]
    bound Run and enforce current grants. The release owner then approves a
    reviewed source revision and scoped access, publishes a Linux AMD64 digest,
    and verifies the publication, source, applicable contract pins and pull.
-3. On a separately approved disposable target, use the released binary and
+3. Before the rehearsal, confirm that the dedicated Kubernetes context and
+   live `kube-system` namespace UID match the separately approved disposable
+   target binding. Set a timeout on each request. Use the released binary and
    native or existing release clients. Observe CI creating a real checkout
    Run and confirm its durable binding. Have a Service-granted human read Run
    Detail and artifact metadata and download the original Analysis Report.
    Check its byte count, SHA-256, Run and policy linkage against registration
    and the selected policy. Verify that an unrelated human is denied and that
    revocation denies the formerly authorized reader on the next request.
-   Record the evidence under the same image digest for [Control Plane #384].
+   Record sanitized evidence under the same image digest in GitHub issue
+   [Control Plane #384]. Keep sensitive receipts, private locators, and
+   credentials in the approved private handoff.
 
 [Packaging #76] can use the completed receipt to publish a compatible Runtime
 Input Package, and [Environment #439] can use it for the independent named-user
