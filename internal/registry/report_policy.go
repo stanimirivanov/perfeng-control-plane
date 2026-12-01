@@ -18,6 +18,7 @@ import (
 	"github.com/stanimirivanov/perfeng-control-plane/internal/rawresult"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/reconcile"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/run"
+	"github.com/stanimirivanov/perfeng-control-plane/internal/serviceaccess"
 )
 
 // ReportPolicyEntry binds approved runtime resources to one execution context.
@@ -352,6 +353,16 @@ func (registry *ReportPolicyRegistry) ApproveRawManifest(
 	}
 
 	return nil
+}
+
+// HasNamedCheckoutProfile recognizes the exact reviewed registry selection for
+// the dedicated owner, before any candidate is submitted.
+func (registry *ReportPolicyRegistry) HasNamedCheckoutProfile(selection run.Request) bool {
+	if registry == nil || selection.TestSuite != serviceaccess.CheckoutTestSuite || !contract.ValidRunProfile(selection.Profile) {
+		return false
+	}
+	entry, exists := registry.lookup(serviceaccess.NamedCheckoutOwner, selection)
+	return exists && entry.executionTarget == run.ExecutionTargetKubernetes && entry.benchmark == nil
 }
 
 // ApproveRun authorizes one exact request context and candidate image.

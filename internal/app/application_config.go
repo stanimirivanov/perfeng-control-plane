@@ -10,6 +10,7 @@ import (
 // It contains no opened clients, parsed credentials or loaded registry/template content.
 type ApplicationConfig struct {
 	Authentication                 AuthenticationConfig
+	NamedCheckoutConfigFile        string
 	Database                       DatabaseConfig
 	HTTPServer                     HTTPServerConfig
 	Worker                         worker.Config
@@ -26,6 +27,7 @@ type ApplicationConfig struct {
 // Validate checks every startup policy and their worker/reconciliation relationship.
 func (config ApplicationConfig) Validate() error {
 	if config.Authentication.Validate() != nil ||
+		(config.NamedCheckoutConfigFile != "" && !validCanonicalAbsolutePath(config.NamedCheckoutConfigFile)) ||
 		config.Database.Validate() != nil ||
 		config.HTTPServer.Validate() != nil ||
 		config.Worker.Validate() != nil ||
@@ -103,8 +105,13 @@ func loadApplicationConfig(lookup lookupEnvironment) (ApplicationConfig, error) 
 	if err != nil {
 		return ApplicationConfig{}, err
 	}
+	namedCheckoutFile, configured := lookup(namedCheckoutConfigVariable)
+	if configured && !validCanonicalAbsolutePath(namedCheckoutFile) {
+		return ApplicationConfig{}, configurationError(namedCheckoutConfigVariable)
+	}
 	config := ApplicationConfig{
 		Authentication:                 authentication,
+		NamedCheckoutConfigFile:        namedCheckoutFile,
 		Database:                       database,
 		HTTPServer:                     httpServer,
 		Worker:                         workerConfig,

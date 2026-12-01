@@ -16,7 +16,8 @@ import (
 var ErrResourceShutdown = errors.New("runtime resource shutdown failed")
 
 // StartupResources contains the external and file-backed dependencies needed
-// for inert service composition. It owns Database and must not be copied.
+// for inert service composition. It owns Database and the optional checkout
+// authentication resources and must not be copied.
 type StartupResources struct {
 	Authentication *authentication.Static
 	// NamedReportIdentity selects named authentication exclusively for report
@@ -28,6 +29,7 @@ type StartupResources struct {
 	NativeUploadSigner  nativeworker.UploadSigner
 	Kubernetes          KubernetesClients
 	ExecutorConfig      KubernetesExecutorConfig
+	namedCheckout       *namedCheckoutRuntime
 
 	closeOnce sync.Once
 	closeErr  error
@@ -48,7 +50,7 @@ type startupResourceBuilders struct {
 }
 
 // NewStartupResources loads bounded mounted content, constructs inert clients
-// and opens PostgreSQL last so no later startup failure can leak the connection.
+// and opens PostgreSQL before composing any database-backed named authentication.
 func NewStartupResources(ctx context.Context, config ApplicationConfig) (*StartupResources, error) {
 	return newStartupResources(ctx, config, startupResourceBuilders{
 		authentication:  NewAuthentication,
@@ -86,6 +88,10 @@ func newStartupResources(
 	if loadedRegistry == nil {
 		return nil, ErrDependencyInitialization
 	}
+	checkoutMount, err := loadNamedCheckoutMount(config.NamedCheckoutConfigFile, loadedRegistry)
+	if err != nil {
+		return nil, err
+	}
 	executorConfig, err := builders.executorConfig(config.KubernetesExecutorTemplates)
 	if err != nil {
 		return nil, ErrInvalidConfiguration
@@ -116,7 +122,7 @@ func newStartupResources(
 		return nil, ErrDependencyInitialization
 	}
 
-	return &StartupResources{
+	resources := &StartupResources{
 		Authentication:     authenticator,
 		Database:           database,
 		Registry:           loadedRegistry,
@@ -124,7 +130,17 @@ func newStartupResources(
 		NativeUploadSigner: artifactStorage.UploadSigner,
 		Kubernetes:         kubernetes,
 		ExecutorConfig:     executorConfig,
-	}, nil
+	}
+	if checkoutMount != nil {
+		resources.namedCheckout, err = newNamedCheckoutRuntime(checkoutMount, database, loadedRegistry)
+		if err != nil {
+			if closeErr := resources.Close(); closeErr != nil {
+				return nil, closeErr
+			}
+			return nil, err
+		}
+	}
+	return resources, nil
 }
 
 func (builders startupResourceBuilders) valid() bool {
@@ -140,6 +156,9 @@ func (resources *StartupResources) Close() error {
 		return nil
 	}
 	resources.closeOnce.Do(func() {
+		if resources.namedCheckout != nil {
+			resources.namedCheckout.authenticator.Stop()
+		}
 		if resources.Database != nil && resources.Database.Close() != nil {
 			resources.closeErr = ErrResourceShutdown
 		}

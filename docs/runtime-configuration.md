@@ -32,10 +32,10 @@ content and external dependencies remain explicit later construction phases.
 
 `NewStartupResources` performs the next bounded startup phase. It loads the
 credential document, reviewed registry and executor templates before constructing
-the inert S3 and in-cluster Kubernetes clients. PostgreSQL is opened last, after
-every other fallible step, and is the only resource owned by the returned
-`StartupResources`. Its concurrency-safe `Close` method releases that database
-exactly once and reduces shutdown failures to a value-free classification.
+the inert S3 and in-cluster Kubernetes clients. It opens PostgreSQL before
+composing any configured named checkout authentication. `StartupResources.Close`
+retires the optional identity key cache and closes the database exactly once.
+Shutdown failures use a value-free classification.
 
 `NewApplicationRuntime` is the inert service composition root. It connects the
 acquired resources to Kubernetes controllers, verified evidence collectors,
@@ -195,6 +195,14 @@ provide token issuance, revocation, expiry, rate limiting or federated identity.
 TLS is still required when traffic leaves the isolated development environment.
 A production identity provider and its stable-principal mapping remain a
 separate deployment decision.
+
+## Named CI checkout
+
+By default, ordinary Run creation uses the static authenticator. The optional
+`PERFENG_NAMED_CHECKOUT_CONFIG_FILE` mount dedicates `POST /v1/runs` to one
+reviewed Keycloak CI identity, Service and checkout profile. Follow the
+[named checkout admission guide](named-checkout-admission.md) for startup,
+policy provisioning, runtime privileges and rollback.
 
 ## Artifact storage
 

@@ -18,6 +18,7 @@ import (
 	"github.com/stanimirivanov/perfeng-control-plane/internal/httpapi"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/jsondocument"
 	"github.com/stanimirivanov/perfeng-control-plane/internal/run"
+	"github.com/stanimirivanov/perfeng-control-plane/internal/serviceaccess"
 )
 
 const (
@@ -295,7 +296,7 @@ func validPath(path string) bool {
 }
 
 func validPrincipal(principal string) bool {
-	if !utf8.ValidString(principal) || len(principal) == 0 ||
+	if !utf8.ValidString(principal) || len(principal) == 0 || principal == serviceaccess.NamedCheckoutOwner ||
 		len(principal) > maximumPrincipalBytes || strings.TrimSpace(principal) != principal {
 		return false
 	}

@@ -263,6 +263,19 @@ func (h *Handler) listArtifacts(
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request, principal string) {
+	serveCreate(w, r, func(ctx context.Context, key string, request run.Request) (run.Accepted, error) {
+		target, err := h.approve(ctx, principal, request)
+		if err != nil {
+			return run.Accepted{}, err
+		}
+		return h.repository.Accept(ctx, principal, key, request, target)
+	})
+}
+
+func serveCreate(
+	w http.ResponseWriter, r *http.Request,
+	accept func(context.Context, string, run.Request) (run.Accepted, error),
+) {
 	keys := r.Header.Values("Idempotency-Key")
 	if len(keys) != 1 || !run.ValidKey(keys[0]) {
 		fail(w, 400, "BAD_REQUEST")
@@ -281,12 +294,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, principal strin
 		fail(w, 422, "VALIDATION_FAILED")
 		return
 	}
-	target, err := h.approve(r.Context(), principal, request)
-	if err != nil {
-		failRepository(w, err)
-		return
-	}
-	accepted, err := h.repository.Accept(r.Context(), principal, keys[0], request, target)
+	accepted, err := accept(r.Context(), keys[0], request)
 	if err != nil {
 		failRepository(w, err)
 		return
