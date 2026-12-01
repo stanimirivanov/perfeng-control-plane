@@ -86,6 +86,7 @@ Policy applicability and the current Analysis compatibility gap: [ADR-0049](adr/
 | Durable technical decision | [ADR index](adr/README.md) | ADR template and supersession rules |
 | Native Worker discovery or manual recovery | [Discovery guide](native-worker-discovery.md), [ADR-0005](adr/0005-serialize-native-worker-discovery.md) | HTTP/application tests and `make db-validate` |
 | Image build or publication | [README development section](../README.md#development), publish workflow | `make image` |
+| Named-user checkout release | [Qualification record](named-checkout-release-qualification.md) | [Control Plane #384](https://github.com/stanimirivanov/perfeng-control-plane/issues/384) |
 | Vulnerability reporting | [SECURITY.md](../SECURITY.md) | Repository owner |
 
 Service ownership and revocable grants: [storage and administration](service-access.md), [ADR-0034](adr/0034-retain-service-ownership-and-grants.md).
