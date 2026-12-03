@@ -46,6 +46,7 @@ when a check cannot run.
 | `make check` | Formatting, documentation, architecture, lint configuration/reporting, workflows, and module state are coherent. |
 | `make test` | Ordinary deterministic tests pass without cached results. |
 | `make verify` | Build, checks, and ordinary tests close the inner loop. |
+| `make argus-intake-check` | The provider event, build, and OCI handoff contract passes with Python 3.11 or newer. |
 | `make race` | The complete Go suite passes with the race detector. |
 | `make fuzz` | The bounded JSON parser fuzz target passes. |
 | `make supply-chain` | Known-vulnerability and license policy checks pass for product and tool graphs. |
@@ -81,3 +82,7 @@ unavailable integration into a passing result.
 
 Run `make argus-adapter-check` to verify the protocol and native inventory.
 See the [functional API adapter guide](argus-functional-api-adapter.md).
+
+Run `make argus-intake-check` with Python 3.11 or newer for provider PR,
+build and OCI artifact handoff changes. The Validate workflow and
+`make validate` both run this suite. See the [restricted intake handoff](argus-intake.md).

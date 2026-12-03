@@ -130,8 +130,8 @@ Use Go 1.26.11 (the tested toolchain, recorded in go.mod), or a reviewed newer G
 toolchain. PostgreSQL uses pgx v5.10.0; the Kubernetes API libraries are aligned
 at v0.37.0; and the S3 adapter uses AWS SDK for Go v2 core v1.46.0,
 config v1.33.3 and service/s3 v1.110.0.
-go.mod and go.sum pin all dependencies. This Go repository does not need Python,
-uv or Ruff.
+go.mod and go.sum pin the Go dependencies. The restricted Argus intake tool
+and its acceptance tests require Python 3.11 or newer and use the standard library.
 
 Pull requests build the container and verify its platform, non-root identity,
 entry point, source-revision label and offline registry validator. Run
@@ -164,8 +164,8 @@ make validate
 ~~~
 
 The Makefile is the portable, authoritative command surface. `make verify` is
-the fast network-independent loop after bootstrap; `make validate` adds race,
-fuzz, vulnerability and license checks.
+the fast network-independent Go loop after bootstrap. `make validate` also
+runs the Argus intake, race, fuzz, vulnerability and license checks.
 
 Lint findings, including vet, are informational: review them and decide which
 changes improve the code. To format changes, run `make fmt`.

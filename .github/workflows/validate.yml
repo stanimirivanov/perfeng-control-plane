@@ -37,6 +37,8 @@ jobs:
         run: make bootstrap
       - name: Run fast verification suite
         run: make verify
+      - name: Verify the Argus intake handoff
+        run: make argus-intake-check
 
   race:
     runs-on: ubuntu-24.04
