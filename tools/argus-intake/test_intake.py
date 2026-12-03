@@ -99,7 +99,7 @@ class RestrictedHandoffTest(unittest.TestCase):
         self.assertEqual(result["handoff"][0]["gaps"], ["missing baseline build", "missing candidate build"])
         self.assertEqual([entry["event"] for entry in result["events"]], [eligible["event"], excluded["event"]])
 
-    def image(self, commit, contents=b"layer"):
+    def image(self, commit, contents=b"layer", *, layer_changes=None, manifest_changes=None, config_changes=None):
         image_type = "application/vnd.oci.image"
         layer = {"digest": "sha256:" + hashlib.sha256(contents).hexdigest(),
                  "size": len(contents), "mediaType": f"{image_type}.layer.v1.tar"}
@@ -113,10 +113,10 @@ class RestrictedHandoffTest(unittest.TestCase):
             "architecture": "amd64", "os": "linux",
             "config": {"Labels": {"org.opencontainers.image.revision": commit}},
             "rootfs": {"type": "layers", "diff_ids": [layer["digest"]]},
-        }, "config.v1+json")
+        } | (config_changes or {}), "config.v1+json")
         manifest, entry = document({
-            "schemaVersion": 2, "config": config_entry, "layers": [layer],
-        }, "manifest.v1+json")
+            "schemaVersion": 2, "config": config_entry, "layers": [layer | (layer_changes or {})],
+        } | (manifest_changes or {}), "manifest.v1+json")
         entry["platform"] = {"architecture": "amd64", "os": "linux"}
         files = {
             "oci-layout": b'{"imageLayoutVersion":"1.0.0"}',
@@ -133,13 +133,13 @@ class RestrictedHandoffTest(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(raw))
         return self.put(buffer.getvalue()), entry["digest"]
 
-    def receipt(self, commit, output, *, run_id=1234, attempt=1, **changes):
+    def receipt(self, commit, output, *, run_id=1234, attempt=1, run_changes=None, **changes):
         artifact, manifest = output
         run = self.put({
             "id": run_id, "run_attempt": attempt, "repository": {"full_name": PROVIDER},
             "path": ".github/workflows/owner-build.yml", "head_sha": WORKFLOW_SHA,
             "status": "completed", "conclusion": "success",
-        })
+        } | (run_changes or {}))
         return self.put({
             "version": 1, "workflow": WORKFLOW, "run": run, "runID": run_id, "attempt": attempt,
             "sourceRepository": PROVIDER, "checkoutSHA": commit,
@@ -189,11 +189,12 @@ class RestrictedHandoffTest(unittest.TestCase):
         new_head = "e" * 40
         newer_head = self.receipt(new_head, self.image(new_head))
         links = [{"provider": PROVIDER, "number": 123}]
+        later_links = [{"provider": PROVIDER, "number": 456}]
 
         events = [
-            self.event(13),
+            self.event(13, links=links),
             self.event(14, builds=[self.builds(exact_base, exact_head)]),
-            self.event(15, builds=[self.builds(exact_base, retry)], links=links),
+            self.event(15, builds=[self.builds(exact_base, retry)], links=later_links),
             self.event(16, builds=[self.builds(exact_base, new_build)]),
             self.event(17, base=new_base, builds=[self.builds(newer_base, new_build)]),
             self.event(18, base=new_base, head=new_head, builds=[self.builds(newer_base, newer_head)]),
@@ -202,13 +203,51 @@ class RestrictedHandoffTest(unittest.TestCase):
         self.assertEqual(self.handoff(events), result)
         rows = result["ledger"]["revisions"]
         self.assertEqual([row["sequence"] for row in rows], [7, 8, 9, 10])
-        self.assertEqual([row["event"] for row in rows], [events[i]["event"] for i in [0, 3, 4, 5]])
-        self.assertEqual([row["base"] for row in rows], [BASE, BASE, new_base, new_base])
+        self.assertEqual([row["event"] for row in rows], [events[i]["event"] for i in [0, 4, 5, 3]])
+        self.assertEqual([row["base"] for row in rows], [BASE, new_base, new_base, BASE])
         self.assertEqual(rows[0]["linkedPullRequests"], links)
-        self.assertEqual(rows[-1]["pullRequest"]["head"], new_head)
+        self.assertNotIn("linkedPullRequests", rows[-1])
+        self.assertEqual(rows[2]["pullRequest"]["head"], new_head)
         self.assertEqual([event["sequence"] for event in result["events"]], [13, 14, 15, 16, 17, 18])
         self.assertEqual(result["events"][2]["builds"][0]["candidate"], retry)
+        self.assertEqual(result["events"][2]["linkedPullRequests"], later_links)
+        self.assertEqual(result["events"][0]["builds"], [{
+            "observedAt": events[0]["observedAt"], "baseline": None, "candidate": None,
+            "gaps": ["missing baseline build", "missing candidate build"],
+        }])
+        self.assertEqual(result["handoff"][0]["gaps"], [])
+        self.assertEqual(result["handoff"][-1]["request"]["candidateSHA256"], rebuilt[1][7:])
+
+    def test_orders_pair_observations_across_deliveries_before_deduplicating_retries(self):
+        baseline = self.receipt(BASE, self.image(BASE))
+        candidate_image = self.image(HEAD)
+        late = self.receipt(HEAD, candidate_image, attempt=4)
+        early = self.receipt(HEAD, candidate_image, attempt=1)
+        tied_attempt = self.receipt(HEAD, candidate_image, attempt=2)
+        tied_delivery = self.receipt(HEAD, candidate_image, attempt=3)
+        rebuilt = self.image(HEAD, b"rebuilt bytes")
+        rebuilt_receipt = self.receipt(HEAD, rebuilt, run_id=1235)
+        events = [
+            self.event(13, builds=[
+                self.builds(baseline, late) | {"observedAt": "2026-12-03T09:55:00Z"},
+                self.builds(baseline, rebuilt_receipt) | {"observedAt": "2026-12-03T09:56:00Z"},
+            ]),
+            self.event(14, builds=[self.builds(baseline, early), self.builds(baseline, tied_attempt)]),
+            self.event(15, builds=[self.builds(baseline, tied_delivery) | {"observedAt": "2026-12-03T11:40:00+02:00"}]),
+            self.event(16, number=392, branch="staging"),
+        ]
+        result = self.handoff(events)
+        initial, excluded, rebuilt_row = result["ledger"]["revisions"]
+        self.assertEqual([row["observedAt"] for row in (initial, excluded, rebuilt_row)],
+                         ["2026-12-03T09:13:00Z", "2026-12-03T09:16:00Z", "2026-12-03T09:56:00Z"])
+        self.assertEqual([row["sequence"] for row in (initial, excluded, rebuilt_row)], [7, 8, 9])
+        receipt = json.loads((self.store / initial["buildReceipt"][7:]).read_bytes())
+        self.assertEqual(receipt["candidate"]["receipt"], early)
         self.assertEqual(result["handoff"][1]["request"]["candidateSHA256"], rebuilt[1][7:])
+        self.assertEqual([event["observedAt"] for event in result["events"]],
+                         [event["observedAt"] for event in events])
+        self.assertEqual([event["delivery"] for event in result["events"]],
+                         [event["delivery"] for event in events])
 
     def test_prospective_pair_reported_after_merge_stays_an_eligible_gap(self):
         exact_base = self.receipt(BASE, self.image(BASE))
@@ -228,6 +267,7 @@ class RestrictedHandoffTest(unittest.TestCase):
         updated = self.put(b"name: Updated\non:\n  pull_request:\n    types: [opened]\n")
         policy = self.put({
             "version": 1, "validationWorkflow": actual, "targetBranch": "main",
+            "fromSequence": 15,
             "actions": ["opened", "synchronize", "reopened"], "buildWorkflows": [WORKFLOW],
             "changes": [{"fromSequence": 14, "validationWorkflow": updated, "actions": ["opened"]}],
         })
@@ -259,6 +299,21 @@ class RestrictedHandoffTest(unittest.TestCase):
         self.assertEqual(result["ledger"]["throughSequence"], 6)
         self.assertEqual(result["ledger"]["revisions"], [])
 
+    def test_retains_opening_cursor_redelivery_without_enrolling_it_again(self):
+        original = self.event(13) | {"delivery": "delivery-12"}
+        new = self.event(14, number=392)
+        repeated = self.event(15) | {"delivery": original["delivery"], "event": original["event"]}
+        result = self.handoff([original, new, repeated])
+        self.assertEqual([row["event"] for row in result["ledger"]["revisions"]], [new["event"]])
+        self.assertEqual([event["event"] for event in result["events"]],
+                         [original["event"], new["event"], original["event"]])
+        self.assertEqual([event.get("disposition") for event in result["events"]],
+                         ["cursor-redelivery", None, "cursor-redelivery"])
+        conflicting = self.run_handoff([original, new, repeated | {"event": new["event"]}])
+        self.assertNotEqual(conflicting.returncode, 0)
+        self.assertIn(b"conflicting source delivery identifier", conflicting.stderr)
+        self.assertEqual(conflicting.stdout, b"")
+
     def test_records_unapproved_workflow_and_detects_a_corrupted_oci_blob(self):
         image = self.image(HEAD)
         exact_base = self.receipt(BASE, self.image(BASE))
@@ -276,12 +331,52 @@ class RestrictedHandoffTest(unittest.TestCase):
             ["candidate OCI blob does not match its descriptor"],
         ])
 
-    def test_retains_distinct_lineage_from_repeated_policy_exclusions(self):
+    def test_requires_consistent_oci_layer_descriptors_and_rootfs(self):
+        baseline = self.receipt(BASE, self.image(BASE))
+        invalid_images = [
+            (self.image(HEAD, manifest_changes={"layers": {}}), "expected a nonempty OCI layer array"),
+            (self.image(HEAD, manifest_changes={"layers": []}), "expected a nonempty OCI layer array"),
+            (self.image(HEAD, manifest_changes={"layers": [None]}), "invalid OCI layer descriptor"),
+            (self.image(HEAD, layer_changes={"mediaType": "text/plain"}), "invalid OCI layer descriptor"),
+            (self.image(HEAD, b"x", layer_changes={"size": True}), "OCI blob size does not match its descriptor"),
+            (self.image(HEAD, config_changes={"rootfs": None}), "OCI rootfs does not match the layer array"),
+            (self.image(HEAD, config_changes={"rootfs": {"type": "layers", "diff_ids": []}}),
+             "OCI rootfs does not match the layer array"),
+            (self.image(HEAD, config_changes={"rootfs": {"type": "layers", "diff_ids": [None]}}),
+             "OCI rootfs does not match the layer array"),
+        ]
+        result = self.handoff([
+            self.event(sequence, number=391 + sequence,
+                       builds=[self.builds(baseline, self.receipt(HEAD, image))])
+            for sequence, (image, _) in enumerate(invalid_images, start=13)
+        ])
+        self.assertEqual([control["gaps"] for control in result["handoff"]],
+                         [[f"candidate {reason}"] for _, reason in invalid_images])
+        self.assertTrue(all("request" not in control for control in result["handoff"]))
+
+    def test_null_run_path_leaves_a_classified_gap_and_preserves_surrounding_rows(self):
+        baseline = self.receipt(BASE, self.image(BASE))
+        candidate_image = self.image(HEAD)
+        invalid = self.receipt(HEAD, candidate_image, run_changes={"path": None})
+        valid = self.receipt(HEAD, candidate_image)
+        result = self.handoff([
+            self.event(13),
+            self.event(14, number=392, builds=[self.builds(baseline, invalid)]),
+            self.event(15, number=393, builds=[self.builds(baseline, valid)]),
+        ])
+        missing, malformed, verified = result["handoff"]
+        self.assertEqual(missing["gaps"], ["missing baseline build", "missing candidate build"])
+        self.assertEqual(malformed["gaps"], ["candidate build run attempt does not match the approved workflow and receipt"])
+        self.assertNotIn("request", malformed)
+        self.assertEqual(verified["request"]["candidateSHA256"], candidate_image[1][7:])
+
+    def test_preserves_excluded_row_lineage_and_retains_later_links_in_history(self):
         first = self.event(13, action="labeled", links=[{"provider": PROVIDER, "number": 123}])
         second = self.event(14, action="labeled", links=[{"provider": PROVIDER, "number": 456}])
         result = self.handoff([first, second])
         self.assertEqual(len(result["ledger"]["revisions"]), 1)
         self.assertEqual(result["ledger"]["revisions"][0]["linkedPullRequests"], [
-            {"provider": PROVIDER, "number": 123}, {"provider": PROVIDER, "number": 456},
+            {"provider": PROVIDER, "number": 123},
         ])
+        self.assertEqual(result["events"][1]["linkedPullRequests"], second["linkedPullRequests"])
         self.assertEqual([entry["event"] for entry in result["events"]], [first["event"], second["event"]])

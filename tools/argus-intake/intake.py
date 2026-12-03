@@ -4,6 +4,7 @@ import argparse
 from bisect import bisect_right
 import hashlib
 import json
+from operator import itemgetter
 import os
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 REPOSITORY = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
 WORKFLOW = re.compile(r"([a-z0-9_.-]+/[a-z0-9_.-]+)/(\.github/workflows/[a-zA-Z0-9_.-]+\.ya?ml)@([0-9a-f]{40})")
+OCI_LAYER = re.compile(r"application/vnd\.oci\.image\.layer\.(?:nondistributable\.)?v1\.tar(?:\+gzip|\+zstd)?")
 MAX_DOCUMENT = 25 * 1024 * 1024
 
 
@@ -132,7 +134,8 @@ def oci_image(store, artifact, expected_manifest, checkout):
                 require(matches(DIGEST, ref), "invalid OCI blob digest")
                 name = "blobs/sha256/" + ref[7:]
                 entry = member(name)
-                require(entry.size == descriptor["size"], "OCI blob size does not match its descriptor")
+                size = descriptor["size"]
+                require(type(size) is int and entry.size == size, "OCI blob size does not match its descriptor")
                 with archive.extractfile(entry) as payload:
                     require("sha256:" + hashlib.file_digest(payload, "sha256").hexdigest() == ref,
                             "OCI blob does not match its descriptor")
@@ -157,7 +160,18 @@ def oci_image(store, artifact, expected_manifest, checkout):
                     "expected the Linux AMD64 control-plane image")
             require(config["config"]["Labels"]["org.opencontainers.image.revision"] == checkout,
                     "OCI revision label does not match the recorded checkout")
-            for layer in manifest["layers"]:
+            layers = manifest["layers"]
+            require(isinstance(layers, list) and layers, "expected a nonempty OCI layer array")
+            rootfs = config.get("rootfs")
+            require(isinstance(rootfs, dict) and rootfs.get("type") == "layers",
+                    "OCI rootfs does not match the layer array")
+            diff_ids = rootfs.get("diff_ids")
+            require(isinstance(diff_ids, list) and len(layers) == len(diff_ids)
+                    and all(matches(DIGEST, ref) for ref in diff_ids),
+                    "OCI rootfs does not match the layer array")
+            for layer in layers:
+                require(isinstance(layer, dict) and matches(OCI_LAYER, layer.get("mediaType")),
+                        "invalid OCI layer descriptor")
                 blob(layer)
             return config_descriptor["digest"]
 
@@ -172,9 +186,11 @@ def verified_build(store, role, ref, expected, workflows, observed):
         require(receipt["version"] == 1 and workflow in workflows, "build workflow lacks owner approval")
         owner, path, workflow_sha = WORKFLOW.fullmatch(workflow).groups()
         run = store.document(receipt["run"])
+        run_path = run.get("path")
         require(positive(receipt["runID"]) and positive(receipt["attempt"])
                 and run["id"] == receipt["runID"] and run["run_attempt"] == receipt["attempt"]
-                and run["repository"]["full_name"] == owner and run["path"].split("@", 1)[0] == path
+                and run["repository"]["full_name"] == owner
+                and isinstance(run_path, str) and run_path.split("@", 1)[0] == path
                 and run["head_sha"] == workflow_sha and run["status"] == "completed" and run["conclusion"] == "success",
                 "build run attempt does not match the approved workflow and receipt")
         require(receipt["sourceRepository"] == PROVIDER and receipt["checkoutSHA"] == expected,
@@ -191,22 +207,26 @@ def verified_build(store, role, ref, expected, workflows, observed):
         return None, f"{role} build evidence is unreadable or malformed"
 
 
-def build_pairs(store, row, record, workflows, through, merged):
+def build_observations(record, through):
     require(isinstance(record["builds"], list), "expected the original build pair observations")
-    attempts = record["builds"] or [{"observedAt": record["observedAt"]}]
-    observed = timestamp(row["observedAt"])
+    attempts = record["builds"] or [{"observedAt": record["observedAt"], "baseline": None, "candidate": None}]
+    observed = timestamp(record["observedAt"])
     for attempt in attempts:
         reported = timestamp(attempt["observedAt"])
         require(observed <= reported <= through, "build observation lies outside the retained source window")
         observed = reported
-        baseline, base_gap = verified_build(store, "baseline", attempt.get("baseline"),
-                                            row["base"], workflows, reported)
-        candidate, head_gap = verified_build(store, "candidate", attempt.get("candidate"),
-                                             row["pullRequest"]["head"], workflows, reported)
-        gaps = [gap for gap in (base_gap, head_gap) if gap]
-        if not gaps and merged is not None and reported >= merged:
-            gaps.append("exact build pair was observed at or after merge")
-        yield attempt, baseline, candidate, gaps
+        yield reported, attempt
+
+
+def verified_pair(store, row, attempt, workflows, reported, merged):
+    baseline, base_gap = verified_build(store, "baseline", attempt.get("baseline"),
+                                        row["base"], workflows, reported)
+    candidate, head_gap = verified_build(store, "candidate", attempt.get("candidate"),
+                                         row["pullRequest"]["head"], workflows, reported)
+    gaps = [gap for gap in (base_gap, head_gap) if gap]
+    if not gaps and merged is not None and reported >= merged:
+        gaps.append("exact build pair was observed at or after merge")
+    return baseline, candidate, gaps
 
 
 def paired_control(store, row, baseline, candidate):
@@ -302,29 +322,21 @@ def load_events(store, events, after, previous, through, policy):
 
 
 class RevisionRows:
-    """Keep the original revision in order and add one row per distinct artifact pair."""
+    """Keep the original eligibility and add one row per distinct artifact pair."""
 
-    def __init__(self, ledger, handoff, first):
+    def __init__(self, ledger, handoff, first, row):
         self.ledger = ledger
         self.handoff = handoff
         self.first = first
-        self.rows = []
         self.builds = set()
-        self.links = set()
-        self.pending = None
+        self.pending = self.append(row)
 
     def append(self, row):
         ledger_row = {**row, "sequence": self.first + len(self.ledger)}
         control = {"sequence": ledger_row["sequence"], "event": row["event"], "gaps": []}
         self.ledger.append(ledger_row)
-        self.rows.append(ledger_row)
         self.handoff.append(control)
         return ledger_row, control
-
-    def observe(self, row):
-        if not self.rows:
-            self.pending = self.append(row)
-        self.links.update(lineage_keys(row.get("linkedPullRequests", [])))
 
     def gap(self, gaps):
         if self.pending is not None:
@@ -342,11 +354,6 @@ class RevisionRows:
         ledger_row["buildReceipt"] = receipt
         control.update(buildReceipt=receipt, request=request, gaps=[])
 
-    def finalize_lineage(self):
-        if self.links:
-            for row in self.rows:
-                row["linkedPullRequests"] = ledger_links(self.links)
-
 
 def handoff(store, source_ref, cursor_ref):
     source, cursor = store.document(source_ref), store.document(cursor_ref)
@@ -357,10 +364,11 @@ def handoff(store, source_ref, cursor_ref):
     require(policy["version"] == 1 and policy["targetBranch"] == "main",
             "expected the approved main validation policy")
     after = cursor["afterSequence"]
+    after_delivery = cursor.get("afterDelivery") if after else None
     first = cursor["firstLedgerSequence"]
     events = source["events"]
     require(type(after) is int and after >= 0 and positive(first)
-            and (after == 0 or bool(cursor.get("afterDelivery") and isinstance(cursor["afterDelivery"], str)))
+            and (after == 0 or bool(after_delivery and isinstance(after_delivery, str)))
             and isinstance(events, list) and source["throughSequence"] == after + len(events),
             "source export does not cover the claimed sequence range")
     previous = timestamp(cursor["approvedAt"])
@@ -370,40 +378,50 @@ def handoff(store, source_ref, cursor_ref):
     require(isinstance(workflows, list) and all(matches(WORKFLOW, entry) for entry in workflows),
             "expected owner-approved immutable build workflows")
     records, merges = load_events(store, events, after, previous, through, policy)
-    rows, controls, history = [], [], []
-    revisions, exclusions = {}, {}
+    history, timeline = [], []
     for record, row, validation_workflow in records:
         source_record = {
             "sequence": record["sequence"], "delivery": record["delivery"], "event": row["event"],
-            "observedAt": row["observedAt"], "validationWorkflow": validation_workflow, "builds": [],
+            "observedAt": row["observedAt"], "validationWorkflow": validation_workflow,
+            "linkedPullRequests": record.get("linkedPullRequests", []), "builds": [],
         }
         history.append(source_record)
+        if record["delivery"] == after_delivery:
+            source_record.update(disposition="cursor-redelivery", builds=record["builds"])
+            continue
+        timeline.append((timestamp(row["observedAt"]), row, source_record, None))
+        if row["eligibility"] == "excluded":
+            source_record["builds"] = record["builds"]
+            continue
+        for reported, attempt in build_observations(record, through):
+            timeline.append((reported, row, source_record, attempt))
+
+    rows, controls = [], []
+    revisions, exclusions = {}, set()
+    # Stable sorting breaks time ties by original delivery and then attempt order.
+    timeline.sort(key=itemgetter(0))
+    for reported, row, source_record, attempt in timeline:
         number = row["pullRequest"]["number"]
         revision_key = (number, row["base"], row["pullRequest"]["head"])
         if row["eligibility"] == "excluded":
             exclusion_key = (revision_key, row["reason"])
             if exclusion_key not in exclusions:
-                exclusions[exclusion_key] = {**row, "sequence": first + len(rows)}
-                rows.append(exclusions[exclusion_key])
-            elif row.get("linkedPullRequests"):
-                excluded = exclusions[exclusion_key]
-                combined = excluded.get("linkedPullRequests", []) + row["linkedPullRequests"]
-                excluded["linkedPullRequests"] = ledger_links(lineage_keys(combined))
-            source_record["builds"] = record["builds"]
+                exclusions.add(exclusion_key)
+                rows.append({**row, "sequence": first + len(rows)})
             continue
-        if revision_key not in revisions:
-            revisions[revision_key] = RevisionRows(rows, controls, first)
+        if attempt is None:
+            if revision_key not in revisions:
+                revisions[revision_key] = RevisionRows(rows, controls, first, row)
+            continue
+
         revision_rows = revisions[revision_key]
-        revision_rows.observe(row)
-        for attempt, baseline, candidate, gaps in build_pairs(store, row, record, workflows, through, merges.get(number)):
-            if record["builds"]:
-                source_record["builds"].append({**attempt, "gaps": gaps})
-            if gaps:
-                revision_rows.gap(gaps)
-            else:
-                revision_rows.accept(store, row, baseline, candidate)
-    for revision_rows in revisions.values():
-        revision_rows.finalize_lineage()
+        baseline, candidate, gaps = verified_pair(store, row, attempt, workflows, reported, merges.get(number))
+        source_record["builds"].append({**attempt, "gaps": gaps})
+        if gaps:
+            revision_rows.gap(gaps)
+        else:
+            rebuilt_row = {**row, "observedAt": attempt["observedAt"]}
+            revision_rows.accept(store, rebuilt_row, baseline, candidate)
     return {
         "sourceExport": source_ref, "cursor": cursor_ref, "events": history,
         "throughSequence": source["throughSequence"], "throughObservedAt": source["throughObservedAt"],

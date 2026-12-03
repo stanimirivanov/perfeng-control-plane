@@ -21,6 +21,9 @@ and source ordinal. Retain the source export from the owner-approved collector,
 including merged close events with their original merge times. Preserve every
 delivery and known lineage link, including links on excluded revisions. Review
 consecutiveness against the original stream before any controls are opened.
+Redeliveries of the cursor's opening delivery remain in the event history with
+the `cursor-redelivery` disposition. They produce no new rows or requests.
+Each repeated delivery ID within the window must have the same event digest.
 
 Tie the owner policy mapping to the workflow file bytes in effect at each
 delivery. The current [Validate workflow](../../.github/workflows/validate.yml)
@@ -88,26 +91,45 @@ and observation times comes from the owner's authenticated source and custody.
 
 ## Hand off and close
 
-Run the offline handoff with Python 3.11 or newer. Use the digest of the original
-source index and the separately retained cursor digest for the arguments.
+Run the offline handoff with Python 3.11 or newer and `jq`. Use the digest of
+the original source index and the separately retained cursor digest. Set
+`PRIVATE_REVIEW` to an existing review directory accessible only to the operator.
 
-```sh
-umask 077
-python3 tools/argus-intake/intake.py --store "$PRIVATE_OBJECTS" \
-  --source "$SOURCE_EXPORT_SHA256" --cursor "$APPROVED_CURSOR_SHA256" \
-  > "$PRIVATE_REVIEW/argus-handoff.json"
-jq '.ledger' "$PRIVATE_REVIEW/argus-handoff.json" > "$PRIVATE_REVIEW/draft-ledger.json"
+```bash
+(
+  set -eu
+  umask 077
+  review=$(mktemp -d "$PRIVATE_REVIEW/argus-review.XXXXXXXX")
+  trap 'rm -f -- "$review/argus-handoff.json" "$review/draft-ledger.json"; rmdir -- "$review"' EXIT
+
+  python3 tools/argus-intake/intake.py --store "$PRIVATE_OBJECTS" \
+    --source "$SOURCE_EXPORT_SHA256" --cursor "$APPROVED_CURSOR_SHA256" \
+    > "$review/argus-handoff.json"
+  jq -e '.ledger' "$review/argus-handoff.json" > "$review/draft-ledger.json"
+
+  trap - EXIT
+  printf 'Review files staged in %s\n' "$review"
+)
 ```
+
+Share files from the printed directory after both commands succeed. Each run
+stages its output in a fresh private directory and preserves earlier reviews.
 
 The command verifies raw record hashes, the successful approved run attempt,
 exact base and head checkouts, archive bytes, the single OCI image manifest,
-configuration and layer digests, and corroborating revision label. It keeps
-all source deliveries and receipt references in `events`. Rows use original
-event observation times and closed-ledger coordinates. Retries reuse their
-existing row and normalized build receipt. Changes to base, head, or the
-manifest pair get their own row. An eligible row whose exact builds are
-unavailable keeps its gap in `handoff`. Merge-time checks use the original
-close event and pair observation time.
+configuration, layer descriptors and digests, root filesystem shape, and
+corroborating revision label. The `events` history keeps original delivery
+IDs, times, lineage, receipt references, and build gaps. An empty build array
+on an eligible delivery records missing baseline and candidate builds at the
+delivery time. A later verified pair clears the active `handoff` gap while
+the original gap stays in history.
+
+The first row for a revision uses its delivery time. A rebuild row uses the
+original pair observation time. The earliest verified observation of the
+same pair sets the normalized build receipt, with source ordinal and attempt
+order breaking timestamp ties. Changes to base, head, or the manifest pair
+get their own row. Merge-time checks use the original close event and pair
+observation time.
 
 For rows with verified pairs, give the Argus operator the `handoff[].request`
 block and `buildReceipt` digest. The normalized receipt references both
@@ -121,8 +143,11 @@ is frozen before merge using the original enrollment and provider records.
 
 For closure, the custodian reviews the source and build records, the distinct
 rows and lineage, and the original source boundary for the first approved
-pre-merge enrollment. Record the SHA-256 of the approved closed ledger bytes
-in a separately retained private location before opening controls. In the
+pre-merge enrollment. Each row keeps the lineage known at its source delivery.
+Review later links from the event history during Release Verification closure
+and reconcile them against the original frozen enrollment. Record the SHA-256
+of the approved closed ledger bytes in a separately retained private location
+before opening controls. In the
 Release Verification intake manifest give policy exclusions their ledger
 reason. For eligible rows with no original enrollment use the corresponding
 handoff gap or missing approval reason in the manifest revision. Keep eligible

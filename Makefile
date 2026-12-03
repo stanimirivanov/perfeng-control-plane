@@ -126,7 +126,7 @@ license:
 
 supply-chain: vuln license
 
-validate: verify race fuzz supply-chain
+validate: verify argus-intake-check race fuzz supply-chain
 
 db-validate:
 	$(if $(PERFENG_TEST_DATABASE_URL),,$(error PERFENG_TEST_DATABASE_URL must name an authorized loopback disposable PostgreSQL database))
