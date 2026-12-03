@@ -36,7 +36,7 @@ TOOL_LICENSE_EXCEPTIONS := \
 IMAGE ?= perfeng-control-plane:local-check
 VCS_REF ?= unknown
 
-.PHONY: argus-shadow-check argus-adapter-check help bootstrap doctor build binaries fmt fmt-check docs-check architecture-check check test verify race fuzz vuln license supply-chain validate db-validate kubernetes-validate image
+.PHONY: argus-intake-check argus-shadow-check argus-adapter-check help bootstrap doctor build binaries fmt fmt-check docs-check architecture-check check test verify race fuzz vuln license supply-chain validate db-validate kubernetes-validate image
 
 help:
 	@echo perfeng-control-plane engineering command surface
@@ -52,6 +52,7 @@ help:
 	@echo "  make test  Run ordinary tests without cached results"
 	@echo "  make contracts-shadow  Compare the embedded snapshot to the signed historical release offline"
 	@echo "  make verify  Run the fast network-independent development loop"
+	@echo "  make argus-intake-check  Verify the restricted Perfeng build and event handoff"
 	@echo "  make argus-adapter-check  Verify the Argus pilot protocol and native inventory"
 	@echo "  make race  Run the complete race-enabled test suite"
 	@echo "  make fuzz  Run the bounded JSON parser fuzz target"
@@ -142,6 +143,9 @@ image:
 
 argus-adapter-check:
 	go test -count=1 ./tools/argus-adapter
+
+argus-intake-check:
+	python3 -B -m unittest discover -s tools/argus-intake -v
 
 argus-shadow-check:
 	python3 -B -m unittest discover -s tools/argus-shadow -v

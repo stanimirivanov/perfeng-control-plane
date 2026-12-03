@@ -81,3 +81,6 @@ unavailable integration into a passing result.
 
 Run `make argus-adapter-check` to verify the protocol and native inventory.
 See the [functional API adapter guide](argus-functional-api-adapter.md).
+
+Run `make argus-intake-check` with Python 3.11 or newer for provider PR,
+build and OCI artifact handoff changes. See the [restricted intake handoff](argus-intake.md).

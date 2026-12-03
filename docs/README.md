@@ -85,6 +85,7 @@ Policy applicability and the current Analysis compatibility gap: [ADR-0049](adr/
 | Baseline behavior or administration | [Baseline lifecycle](baseline-lifecycle.md), [baseline administration](baseline-administration.md) | Domain, HTTP, and PostgreSQL tests as applicable |
 | Durable technical decision | [ADR index](adr/README.md) | ADR template and supersession rules |
 | Native Worker discovery or manual recovery | [Discovery guide](native-worker-discovery.md), [ADR-0005](adr/0005-serialize-native-worker-discovery.md) | HTTP/application tests and `make db-validate` |
+| Perfeng PR and build evidence for Argus | [Restricted intake handoff](development/argus-intake.md), [ADR-0052](adr/0052-retain-perfeng-pr-and-build-evidence.md) | `make argus-intake-check` |
 | Image build or publication | [README development section](../README.md#development), publish workflow | `make image` |
 | Named CI checkout admission and Service reader | [Operator guide](named-checkout-admission.md), [ADR-0050](adr/0050-admit-named-ci-checkout.md), [ADR-0051](adr/0051-scope-named-checkout-reads-to-service.md) | Runtime boundary tests and `make db-validate` |
 | Named-user checkout release | [Qualification record](named-checkout-release-qualification.md) | [Control Plane #384](https://github.com/stanimirivanov/perfeng-control-plane/issues/384) |

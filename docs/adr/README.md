@@ -134,3 +134,4 @@ How will assumptions and consequences be verified?
 | [0049](0049-bind-policy-applicability-by-reviewed-test-selection.md) | Bind policy applicability by reviewed test selection | Accepted |
 | [0050](0050-admit-named-ci-checkout.md) | Admit named CI checkout with atomic authority retention | Proposed |
 | [0051](0051-scope-named-checkout-reads-to-service.md) | Scope named checkout reads to the selected Service | Proposed |
+| [0052](0052-retain-perfeng-pr-and-build-evidence.md) | Retain Perfeng PR and build evidence for Argus | Proposed |
